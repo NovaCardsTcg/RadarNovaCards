@@ -80,6 +80,9 @@ def una_al_dia(aj: dict) -> None:
     if supa.inserta("ig_publicaciones", [{"tipo": "nota", "origen_id": "ajuste:una-al-dia", "estado": "descartado"}], "origen_id"):
         supa.cambia("ig_ajustes", {"id": "eq.1"}, {"horas": ["18:00"], "actualizado": _ahora().isoformat()})
         aj["horas"] = ["18:00"]
+        # Los que quedaban a medias de reintentar ya han salido en el perfil.
+        supa.cambia("ig_publicaciones", {"estado": "eq.pendiente", "tipo": "neq.tiktok", "intentos": "gt.0"},
+                    {"estado": "descartado", "error": "reintento anulado: ya estaba publicado"})
 
 
 def mira_tiktok(aj: dict) -> None:
