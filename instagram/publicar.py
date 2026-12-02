@@ -27,7 +27,7 @@ from pathlib import Path
 
 import requests
 
-from . import contenido, ig, render, supa, tiktok
+from . import contenido, ig, render, revisa, supa, tiktok
 
 AQUI = Path(__file__).resolve().parent
 MADRID = contenido.MADRID
@@ -210,7 +210,7 @@ def publica_tiktok(fila: dict, tmp: Path) -> dict:
     return {"res": res, "caption": texto, "tipo": "tiktok", "datos": datos}
 
 
-NOMBRES = {"reel": "Reel de la app", "saber": "Guía útil", "frase": "Frase", "app": "Publicidad de la app", "chollos": "Chollos del día", "reposiciones": "Reposiciones", "funko": "Funko en oferta",
+NOMBRES = {"gradeo": "Gradeo CardZone", "reel": "Reel de la app", "saber": "Guía útil", "frase": "Frase", "app": "Publicidad de la app", "chollos": "Chollos del día", "reposiciones": "Reposiciones", "funko": "Funko en oferta",
            "otros_juegos": "Otros juegos", "suben": "Cartas que suben", "valiosas": "Cartas más caras",
            "lanzamientos": "Lanzamientos", "resumen": "Resumen semanal", "tiktok": "TikTok → Reel"}
 
@@ -366,6 +366,10 @@ def main(argv: list[str]) -> int:
     programa_huecos(aj)
     n = procesa_cola()
     limpia()
+    try:
+        revisa.borra(limite=5)  # los repetidos, de 5 en 5
+    except Exception as e:
+        aviso("borrado de repetidos: %s" % e)
     try:
         filas = supa.lee("ig_publicaciones", select="estado,tipo,error,creado", order="id.desc", limit="200")
         cuenta = {}

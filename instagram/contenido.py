@@ -22,7 +22,7 @@ import re
 
 import requests
 
-from . import app_promo, render, saber, supa
+from . import app_promo, gradeo as colab, render, saber, supa
 
 WEB = "https://cromeltcg.com"
 MADRID = dt.timezone(dt.timedelta(hours=1))  # se corrige con zoneinfo si esta
@@ -38,7 +38,9 @@ TARDE = {0: "suben", 1: "reposiciones", 2: "valiosas", 3: "lanzamientos", 4: "fu
          5: "otros_juegos", 6: "resumen"}
 # Segun las guias: Reels para llegar a gente nueva, utiles para guardados y envios,
 # frases para comentarios. La promocion en carrusel, una vez por semana.
-MEDIO = {0: "reel", 1: "saber", 2: "reel", 3: "frase", 4: "saber", 5: "reel", 6: "app"}
+MEDIO = {0: "reel", 1: "saber", 2: "reel", 3: "frase", 4: "gradeo", 5: "reel", 6: "app"}
+# Con un solo post al dia: variado, y los chollos solo dos dias.
+UNO = {0: "reel", 1: "gradeo", 2: "chollos", 3: "saber", 4: "frase", 5: "reel", 6: "chollos"}
 RESERVA = ["valiosas", "chollos", "suben", "app"]
 
 NOMBRE_JUEGO = {"pokemon": "Pokémon", "one_piece": "One Piece", "lorcana": "Lorcana", "magic": "Magic",
@@ -277,7 +279,10 @@ def lanzamientos() -> dict | None:
         lista = requests.get(WEB + "/api/lanzamientos", timeout=30).json()
     except Exception:
         return None
+    # La misma lista de la semana pasada es un post repetido: solo sale si hay algo nuevo.
     lista = lista[:5]
+    if lista and {"lanz:" + l["id"] for l in lista} <= _usados(20):
+        return None
     if len(lista) < 2:
         return None
     portada = {"tipo": "portada", "etiqueta": "📅 Lanzamientos", "titulo": "Lo que <em>sale</em> pronto",
@@ -375,11 +380,22 @@ def frase() -> dict:
             "usados": ["frase:" + f[0]]}
 
 
-GENERADORES = {"app": app, "reel": reel, "saber": util, "frase": frase, "chollos": chollos, "reposiciones": reposiciones, "funko": funko, "otros_juegos": otros_juegos,
+def gradeo() -> dict | None:
+    """Colaboracion con CardZone: la pieza que mas tiempo lleva sin salir (una por semana)."""
+    if not colab.ACTIVO:
+        return None
+    usados = _usados(len(colab.PIEZAS) * 7 - 1)
+    libres = [x for x in colab.PIEZAS if "gradeo:" + x["id"] not in usados]
+    return colab.post(libres[0], "#cromeltcg #gradeocartas #cartasgradeadas #cgccards #pokemontcg") if libres else None
+
+
+GENERADORES = {"gradeo": gradeo, "app": app, "reel": reel, "saber": util, "frase": frase, "chollos": chollos, "reposiciones": reposiciones, "funko": funko, "otros_juegos": otros_juegos,
                "suben": suben, "valiosas": valiosas, "lanzamientos": lanzamientos, "resumen": resumen}
 
 
 def tipo_del_hueco(indice: int, fecha: dt.date, total: int = 2) -> str:
+    if total == 1:
+        return UNO[fecha.weekday()]
     if indice == 0:
         return "chollos"
     return TARDE[fecha.weekday()] if indice == total - 1 else MEDIO[fecha.weekday()]

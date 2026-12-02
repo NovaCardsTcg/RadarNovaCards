@@ -120,6 +120,9 @@
   .saber.fin .pide { margin-top: 40px; display: inline-block; background: var(--accent); color: var(--bg); font-weight: 800;
     font-size: 38px; padding: 16px 32px; border-radius: 20px; }
 
+  .codigo { margin-top: 50px; border: 6px dashed var(--accent); border-radius: 32px; padding: 34px 20px 20px; text-align: center;
+    font-family: 'Baloo 2'; font-weight: 800; font-size: 104px; line-height: 1; color: var(--accent); }
+
   /* Reel 1080x1920: Instagram tapa unos 220 px arriba y 340 abajo */
   html.vertical, html.vertical body, html.vertical .lienzo { height: 1920px; }
   html.vertical .cab { top: 130px; }
@@ -190,7 +193,10 @@ function pinta(d, n, total, fecha) {
     h = `<div class="saber">${cab}<div class="centro"><span class="etiqueta">${esc(d.etiqueta)}</span><h1>${conEm(d.titulo)}</h1>
       <p>${esc(d.sub)}</p><div class="desliza">Desliza →</div></div>${pie(fecha)}</div>`
   } else if (d.tipo === 'idea') {
-    h = `<div class="saber">${cab}<div class="centro"><div class="n">${d.n}</div><h2>${esc(d.titulo)}</h2><p>${esc(d.texto)}</p></div>${pie('Guía Cromel')}</div>`
+    h = `<div class="saber">${cab}<div class="centro"><div class="n">${d.n}</div><h2>${esc(d.titulo)}</h2><p>${esc(d.texto)}</p></div>${pie(esc(d.pie || 'Guía Cromel'))}</div>`
+  } else if (d.tipo === 'cupon') {
+    h = `<div class="saber fin">${cab}<div class="centro"><h1>${conEm(d.titulo)}</h1><div class="codigo">${esc(d.codigo)}</div>
+      <p>${esc(d.texto)}</p><div class="pide">${esc(d.pide)}</div></div>${pie('Publicidad · CardZone')}</div>`
   } else if (d.tipo === 'saber_fin') {
     h = `<div class="saber fin">${cab}<div class="centro"><h1>${esc(d.titulo)}</h1><div class="pide">${esc(d.pide)}</div></div>${pie('Guía Cromel')}</div>`
   } else if (d.tipo === 'frase') {
