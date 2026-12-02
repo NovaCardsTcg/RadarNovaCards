@@ -1,0 +1,35 @@
+name: instagram-revisa
+
+# Revisa el perfil (no publica nada). Con "borrar", elimina los posts de instagram/borrar.json.
+on:
+  workflow_dispatch:
+    inputs:
+      borrar:
+        description: 'Borrar los posts repetidos de instagram/borrar.json'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['instagram/revisa.py']
+
+concurrency:
+  group: instagram
+  cancel-in-progress: false
+
+jobs:
+  revisa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r instagram/requirements.txt
+      - name: Revisa
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+        run: python -m instagram.revisa ${{ inputs.borrar && '--borrar' || '' }}

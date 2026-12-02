@@ -36,6 +36,18 @@ class ErrorIG(Exception):
     pass
 
 
+class ErrorAlPublicar(ErrorIG):
+    """Ha fallado el ultimo paso (media_publish). NO se reintenta nunca: Instagram
+    puede haber publicado el post aunque conteste con un error, y cada reintento
+    sale como un post repetido (paso en noviembre de 2026: todo por triplicado)."""
+
+
+def es_freno(e) -> bool:
+    """Meta frena la cuenta: code 4 / 2207051 es "sospecha de spam", no falta de cuota."""
+    t = str(e)
+    return "subcode=2207051" in t or "subcode=2207042" in t or "(code=4," in t
+
+
 _SESION: dict = {}
 
 
@@ -164,11 +176,42 @@ def _espera(contenedor: str, limite_s: int = 600) -> None:
     raise ErrorIG("Meta sigue procesando tras %d s" % limite_s)
 
 
-def _publica(contenedor: str) -> dict:
+def ultimos(n: int = 5, campos: str = "id,timestamp,permalink,caption") -> list[dict]:
+    token, yo = sesion()
+    return _pide("GET", "%s/media" % yo, token, fields=campos, limit=n).get("data") or []
+
+
+def _ha_salido(contenedor: str, antes: set[str], en_perfil: bool) -> dict | None:
+    """Tras un error al publicar: mira si el post esta en el perfil de todos modos."""
+    for _ in range(6):
+        time.sleep(10)
+        try:
+            if en_perfil:
+                nuevos = [m for m in ultimos() if m["id"] not in antes]
+                if nuevos:
+                    return {"media_id": nuevos[0]["id"], "permalink": nuevos[0].get("permalink", "")}
+            token, _ = sesion()
+            if _pide("GET", contenedor, token, fields="status_code").get("status_code") == "PUBLISHED" and not en_perfil:
+                return {"media_id": None, "permalink": ""}
+        except (ErrorIG, requests.RequestException):
+            continue
+    return None
+
+
+def _publica(contenedor: str, en_perfil: bool = True) -> dict:
     token, yo = sesion()
     _espera(contenedor)
-    j = _pide("POST", "%s/media_publish" % yo, token, creation_id=contenedor)
-    media = j["id"]
+    antes = {m["id"] for m in ultimos()} if en_perfil else set()
+    try:
+        j = _pide("POST", "%s/media_publish" % yo, token, creation_id=contenedor)
+        media = j["id"]
+    except (ErrorIG, requests.RequestException, KeyError) as e:
+        salio = _ha_salido(contenedor, antes, en_perfil)
+        if salio:
+            print("[ig] media_publish dio error pero el post ha salido: %s" % str(e)[:200])
+            salio["freno"] = str(e)[:300] if es_freno(e) else ""
+            return salio
+        raise ErrorAlPublicar(str(e)) from e
     enlace = ""
     try:
         enlace = _pide("GET", media, token, fields="permalink").get("permalink", "")
@@ -197,7 +240,7 @@ def publica_historia(foto_url: str) -> dict:
     """Historia con la portada del post. La API no deja poner enlaces ni encuestas."""
     token, yo = sesion()
     c = _pide("POST", "%s/media" % yo, token, media_type="STORIES", image_url=foto_url)
-    return _publica(c["id"])
+    return _publica(c["id"], en_perfil=False)
 
 
 def publica_reel(video_url: str, caption: str) -> dict:

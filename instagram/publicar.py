@@ -33,6 +33,7 @@ AQUI = Path(__file__).resolve().parent
 MADRID = contenido.MADRID
 MAX_POR_PASADA = 3
 INTENTOS = 3
+FRENO = dt.timedelta(hours=48)  # sin publicar nada tras un aviso de spam de Meta
 VENTANA_HUECO = dt.timedelta(hours=3)  # el cron de GitHub llega tarde a menudo
 
 
@@ -160,6 +161,8 @@ def publica_auto(fila: dict, tmp: Path) -> dict:
     if not post:
         raise SinMaterial("hoy no hay material para ningun post")
     datos = {"usados": post["usados"], "generar": tipo}
+    # Antes de publicar: si luego falla, este contenido cuenta como usado y no se repite.
+    supa.cambia("ig_publicaciones", {"id": "eq.%d" % fila["id"]}, {"datos": datos, "caption": post["caption"]})
     if post.get("reel"):
         video = render.video(post["diapositivas"], tmp)
         clave = "reels/%d.mp4" % fila["id"]
@@ -177,7 +180,8 @@ def publica_auto(fila: dict, tmp: Path) -> dict:
     res = ig.publica_fotos(urls, post["caption"])
     # Que lo vean tambien los seguidores: una historia que falle no estropea el post.
     try:
-        ig.publica_historia(urls[0])
+        if not res.get("freno"):
+            ig.publica_historia(urls[0])
     except Exception as e:
         print("[ig] sin historia: %s" % str(e)[:150])
     datos["archivos"] = claves
@@ -222,6 +226,22 @@ def caduca_viejos() -> int:
     return len(viejos)
 
 
+def frena(motivo: str) -> None:
+    """Meta ha marcado la cuenta: insistir lo empeora. Se para todo unas horas y se avisa."""
+    hasta = _ahora() + FRENO
+    supa.inserta("ig_publicaciones", [{"tipo": "freno", "origen_id": "freno:" + _ahora().isoformat(), "estado": "descartado",
+                                       "publicar_desde": hasta.isoformat(), "error": motivo[:300]}])
+    aviso("Meta frena la cuenta, sin publicar hasta %s: %s" % (hasta.isoformat()[:16], motivo))
+    telegram("🛑 Instagram ha frenado la cuenta por sospecha de spam. No publico nada hasta el %s para no empeorarlo.\n"
+             "Mira en la app de Instagram: Configuración → Estado de la cuenta." % hasta.astimezone(MADRID).strftime("%d/%m a las %H:%M"))
+
+
+def frenado() -> str | None:
+    filas = supa.lee("ig_publicaciones", select="publicar_desde", tipo="eq.freno",
+                     publicar_desde="gt." + _ahora().isoformat(), order="publicar_desde.desc", limit="1")
+    return filas[0]["publicar_desde"] if filas else None
+
+
 def procesa_cola() -> int:
     n = caduca_viejos()
     if n:
@@ -229,6 +249,10 @@ def procesa_cola() -> int:
     filas = supa.lee("ig_publicaciones", select="*", estado="eq.pendiente",
                      publicar_desde="lte." + _ahora().isoformat(), order="publicar_desde", limit=str(MAX_POR_PASADA))
     if not filas:
+        return 0
+    hasta = frenado()
+    if hasta:
+        aviso("en pausa por el freno de Meta hasta %s" % hasta[:16], "notice")
         return 0
     try:
         cuota = ig.cuota_restante()
@@ -257,7 +281,9 @@ def procesa_cola() -> int:
                 continue
             except Exception as e:
                 n = int(f.get("intentos") or 0) + 1
-                final = n >= INTENTOS
+                freno = ig.es_freno(e)
+                # Un fallo al publicar no se repite: el post puede estar ya en el perfil.
+                final = n >= INTENTOS or isinstance(e, ig.ErrorAlPublicar) or freno
                 supa.cambia("ig_publicaciones", {"id": "eq.%d" % f["id"]}, {
                     "estado": "error" if final else "pendiente", "intentos": n, "error": str(e)[:500],
                     "publicar_desde": (_ahora() + dt.timedelta(minutes=30)).isoformat()})
@@ -265,12 +291,18 @@ def procesa_cola() -> int:
                 if final:
                     telegram("❌ No he podido publicar en Instagram (%s, n.º %d):\n<code>%s</code>"
                              % (NOMBRES.get(f["tipo"], f["tipo"]), f["id"], esc(str(e)[:300])))
+                if freno:
+                    frena(str(e))
+                    return hechas
                 continue
         supa.cambia("ig_publicaciones", {"id": "eq.%d" % f["id"]}, {
             "estado": "publicado", "tipo": r["tipo"], "caption": r["caption"], "datos": r["datos"], "error": None,
             "ig_media_id": r["res"]["media_id"], "permalink": r["res"]["permalink"], "publicado_en": _ahora().isoformat()})
         telegram("📸 Publicado en Instagram: <b>%s</b>\n%s" % (NOMBRES.get(r["tipo"], r["tipo"]), r["res"]["permalink"]))
         hechas += 1
+        if r["res"].get("freno"):
+            frena(r["res"]["freno"])
+            break
     return hechas
 
 
