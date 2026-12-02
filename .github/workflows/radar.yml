@@ -9,6 +9,10 @@ on:
     # cada seis horas para no dejar hueco.
     - cron: '0 * * * *'
   workflow_dispatch:
+  # Al cambiar este fichero se pone en marcha (o en cola, si ya hay uno corriendo).
+  push:
+    branches: [main]
+    paths: ['.github/workflows/radar.yml']
 
 # Sin cancel-in-progress, a proposito. Mientras una ejecucion corre, la
 # siguiente que GitHub acepte se queda EN COLA y arranca en el mismo instante
@@ -164,17 +168,17 @@ jobs:
       # El cron de GitHub es la red de seguridad, no el motor: se salta la
       # mayoria de los arranques (hoy, los de las 06, 07 y 08). Las ejecuciones
       # lanzadas por API con workflow_dispatch no sufren ese descarte, asi que
-      # cada job, al terminar, lanza el siguiente. Hace falta un token propio
-      # (RADAR_PAT, fine-grained, permiso Actions: write) porque el GITHUB_TOKEN
-      # de serie no puede disparar workflows, a proposito, para evitar bucles.
-      # Si el secret no existe, no pasa nada: se sigue dependiendo del cron.
+      # cada job, al terminar, lanza el siguiente. Vale el GITHUB_TOKEN de serie:
+      # workflow_dispatch es la excepcion a la regla de que no dispara workflows
+      # (es lo mismo que ya se hace con instagram.yml). Antes dependia de un
+      # RADAR_PAT que no funcionaba y el radar solo cubria unas 6 horas al dia.
       - name: Encadenar la siguiente ejecucion
         if: always()
         env:
-          PAT: ${{ secrets.RADAR_PAT }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$PAT" ]; then echo "sin RADAR_PAT: la siguiente depende del cron"; exit 0; fi
-          curl -s -o /dev/null -w "siguiente ejecucion lanzada: HTTP %{http_code}\n" -X POST \
-            -H "Authorization: Bearer $PAT" -H "Accept: application/vnd.github+json" \
+          HTTP=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/radar.yml/dispatches" \
-            -d '{"ref":"main"}'
+            -d '{"ref":"main"}')
+          echo "::notice title=radar::relevo lanzado: HTTP $HTTP"

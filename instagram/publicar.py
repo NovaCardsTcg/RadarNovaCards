@@ -75,6 +75,13 @@ def ajustes() -> dict:
 
 # ------------------------------------------------------------------ 1. TikTok
 
+def una_al_dia(aj: dict) -> None:
+    """02/12/2026, pedido por Miquel: un post al dia. Se aplica una sola vez; despues manda /ig horas."""
+    if supa.inserta("ig_publicaciones", [{"tipo": "nota", "origen_id": "ajuste:una-al-dia", "estado": "descartado"}], "origen_id"):
+        supa.cambia("ig_ajustes", {"id": "eq.1"}, {"horas": ["18:00"], "actualizado": _ahora().isoformat()})
+        aj["horas"] = ["18:00"]
+
+
 def mira_tiktok(aj: dict) -> None:
     usuario = (aj.get("tiktok_usuario") or "").lstrip("@")
     if aj.get("tiktok_modo") == "nada" or not usuario:
@@ -362,6 +369,7 @@ def main(argv: list[str]) -> int:
     if not aj.get("activo", True):
         aviso("publicador en pausa (/ig on para reanudar)")
         return 0
+    una_al_dia(aj)
     mira_tiktok(aj)
     programa_huecos(aj)
     n = procesa_cola()
