@@ -141,7 +141,7 @@ def borra(limite: int = 30) -> None:
         return
     token = os.environ.get("IG_TOKEN", "").strip()  # para borrar vale el de usuario, no el de pagina
     if "instagram_manage_contents" not in permisos():
-        _nota("no borro nada: al token le falta el permiso instagram_manage_contents", "warning")
+        _nota("no borro nada: al token le falta el permiso instagram_manage_contents. Lleva: " + ", ".join(permisos()), "warning")
         return
     medios = todos()
     # Seguro: solo se borra lo que sigue teniendo otro igual que se queda.
