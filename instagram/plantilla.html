@@ -127,6 +127,12 @@
   html.vertical, html.vertical body, html.vertical .lienzo { height: 1920px; }
   html.vertical .cab { top: 130px; }
   html.vertical .num, html.vertical .pie { display: none; }
+  /* Las diapositivas de 4:5 (productos, cartas, portadas) en vertical: el mismo dibujo,
+     bajado 260 px para que quede centrado y fuera de lo que tapan TikTok e Instagram. */
+  html.vertical .portada, html.vertical .producto, html.vertical .carta, html.vertical .lanzamiento,
+  html.vertical .cifras { position: absolute; left: 0; right: 0; top: 260px; height: 1350px; }
+  html.vertical .portada > .cab, html.vertical .producto > .cab, html.vertical .carta > .cab,
+  html.vertical .lanzamiento > .cab, html.vertical .cifras > .cab { top: -130px; }
   html.vertical .app-portada .texto, html.vertical .paso .texto { top: 240px; }
   html.vertical .app-portada h1 { font-size: 100px; }
   html.vertical .app-portada .movil { width: 420px; top: 860px; }

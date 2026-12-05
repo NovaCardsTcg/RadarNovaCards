@@ -360,6 +360,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--ya"] and len(argv) > 1:
         supa.inserta("ig_publicaciones", [{"tipo": argv[1], "origen_id": "ya:%s:%s" % (argv[1], _ahora().isoformat()),
                                            "datos": {"generar": argv[1]}}])
+    if not argv:
+        from . import tiktok_diario
+        tiktok_diario.pasada()  # el TikTok del dia va a Telegram aunque Instagram este parado
     try:
         aj = ajustes()
         token = os.environ.get("IG_TOKEN") or supa.lee("ig_token", select="id", id="eq.1")

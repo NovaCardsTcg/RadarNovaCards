@@ -24,6 +24,7 @@ AYUDA = """<b>Instagram</b>
 /ig usuario cromeltcg - tu usuario de TikTok
 /ig margen 60 - minutos de margen antes de pasar un TikTok (modo todo)
 /ig horas 13:30 18:00 20:30 - horas de los posts automaticos
+/ig tt valiosas - mandarme ya otro TikTok a Telegram (chollos, valiosas, suben, lanzamientos, reposiciones, funko, otros_juegos, reel)
 /ig ya chollos - publicar ya un post (gradeo, reel, saber, frase, app, chollos, reposiciones, funko, otros_juegos, suben, valiosas, lanzamientos, resumen)"""
 
 TIPOS = ("gradeo", "reel", "saber", "frase", "app", "chollos", "reposiciones", "funko", "otros_juegos", "suben", "valiosas", "lanzamientos", "resumen")
@@ -107,6 +108,14 @@ def comando(arg: str) -> str:
             u = resto[0].lstrip("@").strip()
             _cambia_ajustes({"tiktok_usuario": u})
             return "Vigilo el TikTok @%s." % esc(u)
+        if sub == "tt":
+            tipo = resto[0].lower() if resto and resto[0].lower() in TIPOS else None
+            # Lo mismo que tiktok_diario.pide, sin importarlo: el radar no tiene Playwright.
+            supa.inserta("ig_publicaciones", [{"tipo": "tiktok_pedido", "estado": "pendiente",
+                                               "publicar_desde": "2999-01-01T00:00:00+00:00",
+                                               "origen_id": "ttpedido:" + dt.datetime.now(dt.timezone.utc).isoformat(),
+                                               "datos": {"generar": tipo}}])
+            return "🎬 Te mando otro TikTok%s en la próxima pasada (máx. 20 min)." % (" de " + tipo if tipo else "")
         if sub == "margen" and resto and resto[0].isdigit():
             _cambia_ajustes({"tiktok_margen_min": min(int(resto[0]), 1440)})
             return "Margen de %s min antes de pasar cada TikTok." % resto[0]
