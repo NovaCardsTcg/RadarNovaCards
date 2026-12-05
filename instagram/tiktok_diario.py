@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""TikTok de @cromeltcgweb, a mano: cada dia el bot manda a Telegram el video,
+"""TikTok de @cromeltcgweb, a mano: dos veces al dia el bot manda a Telegram el video
+(con voz y subtitulos, ver tiktok_video.py),
 las mismas escenas como fotos sueltas (para un carrusel de TikTok) y el texto.
 
 Miquel lo sube desde el movil y le pone un sonido en tendencia (eso solo se
@@ -11,7 +12,7 @@ Lo que sale aqui cuenta como usado tambien para Instagram, para no repetirlo
 el mismo dia en las dos redes.
 
 Lo llama cada pasada del publicador de Instagram (instagram.yml, cada 20 min):
-el del dia sale a partir de HORA, y "/ig tt [tipo]" en Telegram pide uno mas.
+los del dia salen a partir de HORAS, y "/ig tt [tipo]" en Telegram pide uno mas.
 
     python -m instagram.tiktok_diario            # el de hoy, si ya es la hora y no ha salido
     python -m instagram.tiktok_diario --ya valiosas   # uno mas ahora, de ese tipo
@@ -27,11 +28,13 @@ from pathlib import Path
 
 import requests
 
-from . import contenido, render, supa
+from . import contenido, supa, tiktok_video
 
-# lunes=0 ... domingo=6. Videos de lo que detecta la web, novedades y cartas caras.
-DIA = {0: "suben", 1: "chollos", 2: "valiosas", 3: "lanzamientos", 4: "chollos", 5: "valiosas", 6: "reposiciones"}
-HORA = 17  # Madrid: llega con tiempo para subirlo a la hora buena de TikTok (18-21 h)
+# lunes=0 ... domingo=6: (mediodia, tarde). Lo que detecta la web, novedades y cartas caras.
+DIA = {0: ("chollos", "suben"), 1: ("chollos", "valiosas"), 2: ("reposiciones", "lanzamientos"),
+       3: ("chollos", "valiosas"), 4: ("chollos", "funko"), 5: ("otros_juegos", "valiosas"),
+       6: ("reposiciones", "suben")}
+HORAS = (12, 17)  # Madrid: llegan con tiempo para subirlos a las horas buenas de TikTok (13-15 y 19-21 h)
 LEJOS = "2999-01-01T00:00:00+00:00"  # los pedidos no los toca la cola de Instagram
 RESERVA = ["chollos", "valiosas", "suben", "reposiciones", "otros_juegos", "funko", "reel"]
 CIERRE = "\n\n🔎 Todos los chollos y el radar en cromeltcg.com"
@@ -104,7 +107,7 @@ def una(tipo: str | None, origen: str) -> bool:
         return False
     with tempfile.TemporaryDirectory() as tmp:
         carpeta = Path(tmp)
-        video = render.video(post["diapositivas"], carpeta)
+        video = tiktok_video.video(post["diapositivas"], carpeta)
         fotos = sorted(carpeta.glob("[0-9][0-9].jpg"))
         cuerpo = texto(post)
         manda(video, fotos, post["tipo"], cuerpo)
@@ -120,12 +123,15 @@ def una(tipo: str | None, origen: str) -> bool:
 
 def diario() -> None:
     ahora = dt.datetime.now(contenido.MADRID)
-    if ahora.hour < HORA:
+    # Solo el ultimo hueco que ya ha llegado: si el PC de GitHub se salta el de mediodia, no salen dos de golpe.
+    toca = [i for i, h in enumerate(HORAS) if ahora.hour >= h]
+    if not toca:
         return
-    origen = "tiktok:" + ahora.date().isoformat()
+    i = toca[-1]
+    origen = "tiktok:%s:%d" % (ahora.date().isoformat(), i + 1)
     if supa.lee("ig_publicaciones", select="id", origen_id="eq." + origen):
         return
-    una(DIA[ahora.weekday()], origen)
+    una(DIA[ahora.weekday()][i], origen)
 
 
 def pide(tipo: str | None) -> None:
@@ -157,7 +163,7 @@ def main(argv: list[str]) -> int:
     elif argv[:1] == ["--prueba"]:
         post = genera(argv[1] if len(argv) > 1 else None)
         salida = Path(__file__).resolve().parent / "prueba" / "tiktok"
-        print(render.video(post["diapositivas"], salida))
+        print(tiktok_video.video(post["diapositivas"], salida))
         (salida / "texto.txt").write_text(texto(post), encoding="utf-8")
     else:
         diario()

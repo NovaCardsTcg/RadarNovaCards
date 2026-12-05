@@ -35,9 +35,19 @@ jobs:
 
       - run: pip install -r instagram/requirements.txt
 
+      # Voz de los TikTok (~60 MB): se baja una vez y queda en la cache.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/piper
+          key: piper-es_ES-davefx-medium
+
       # Chromium solo hace falta si toca dibujar un post; bajarlo cuesta ~30 s.
       - name: Chromium
         run: python -m playwright install --with-deps chromium
+
+      # ffmpeg con libass, para grabar los subtitulos de los TikTok.
+      - name: ffmpeg
+        run: sudo apt-get install -y -qq ffmpeg > /dev/null
 
       - name: Pasada
         env:
