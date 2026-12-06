@@ -41,6 +41,7 @@
     "passarella": 120,
     "pokemillon": 15,
     "pokemoncenter": 30,
+    "therarebox": 30,
     "toyplanet": 10,
     "toysrus": 240
   },
@@ -253,6 +254,7 @@
     "passarella": true,
     "pokemillon": true,
     "pokemoncenter": false,
+    "therarebox": true,
     "toyplanet": true,
     "toysrus": true
   }

@@ -1279,6 +1279,58 @@ def _woocommerce(dominio: str, clave: str) -> list[Producto]:
     return list(out.values())
 
 
+# Tiendas que nos dan su feed de Google Merchant Center (XML con g:price,
+# g:sale_price, g:availability...): es lo mas limpio, una peticion y el catalogo
+# entero con precio y stock. Se anade una tienda tocando solo TIENDAS_FEED.
+TIENDAS_FEED = {
+    # The Rare Box nos paso su feed el 06/12/2026 para el comparador.
+    "therarebox": ("The Rare Box", "https://www.therarebox.es/api/gmc-feed"),
+}
+_GNS = "{http://base.google.com/ns/1.0}"
+
+
+def _euros_feed(t: str | None) -> float | None:
+    m = re.match(r"\s*([\d.,]+)", t or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _feed_gmc(url: str, clave: str) -> list[Producto]:
+    import xml.etree.ElementTree as ET
+
+    s = _sesion(url)
+    r = _get(s, url)
+    try:
+        raiz = ET.fromstring(r.content)
+    except ET.ParseError as e:
+        raise TiendaCaida("%s: el feed no es XML valido (%s)" % (clave, e))
+    out: list[Producto] = []
+    for it in raiz.iter("item"):
+        g = lambda k: (it.findtext(_GNS + k) or "").strip()
+        normal, rebaja = _euros_feed(g("price")), _euros_feed(g("sale_price"))
+        precio = rebaja or normal
+        antes = normal if rebaja and normal and normal >= rebaja * 1.03 else None
+        tipo = g("product_type")
+        out.append(Producto(
+            tienda=clave, pid=g("id"),
+            titulo=(it.findtext("title") or g("title")).strip(),
+            url=(it.findtext("link") or g("link")).strip(),
+            precio=precio,
+            disponible=g("availability").lower() in ("in stock", "in_stock", "preorder", "backorder"),
+            imagen=g("image_link") or None,
+            etiquetas=" | ".join(x for x in (tipo, g("brand"), g("gtin")) if x)[:300],
+            precio_anterior=antes,
+            categoria_forzada="funko" if "funko" in tipo.lower() else None,
+        ))
+    if not out:
+        raise TiendaCaida("%s: el feed no trae ningun producto" % clave)
+    return out
+
+
 # ToysRUs responde "HTTP 451" fuera de Europa (GitHub Actions corre en EE. UU.).
 # Con PROXY_EU_TOKEN se le pide a traves del Worker de cromeltcg.com, que hace
 # la peticion desde un Durable Object en Europa occidental (app/worker/proxyEu.ts).
@@ -1358,6 +1410,8 @@ for _clave, (_nombre, _dominio, *_col) in TIENDAS_SHOPIFY.items():
     ADAPTADORES[_clave] = (_adaptador_shopify(_clave, _dominio, *_col), True)
 for _clave, (_nombre, _dominio) in TIENDAS_WOO.items():
     ADAPTADORES[_clave] = ((lambda d, c: lambda palabras, **kw: _woocommerce(d, c))(_dominio, _clave), True)
+for _clave, (_nombre, _url) in TIENDAS_FEED.items():
+    ADAPTADORES[_clave] = ((lambda u, c: lambda palabras, **kw: _feed_gmc(u, c))(_url, _clave), True)
 
 NOMBRES = {
     "amazon": "Amazon.es",
@@ -1372,4 +1426,5 @@ NOMBRES = {
 }
 NOMBRES.update({k: v[0] for k, v in TIENDAS_SHOPIFY.items()})
 NOMBRES.update({k: v[0] for k, v in TIENDAS_WOO.items()})
+NOMBRES.update({k: v[0] for k, v in TIENDAS_FEED.items()})
 
