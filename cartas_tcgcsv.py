@@ -236,6 +236,28 @@ def filas_cartas(col: dict, productos: list[dict], precios: list[dict], ahora: s
     return out
 
 
+# Imagen de la coleccion: su sobre (lleva el logo del juego y de la coleccion
+# bien grandes); si no hay, la caja, la baraja... y si es de promos, su carta
+# mas valiosa. La app la ensena como "logo" de la coleccion.
+PREFERENCIA = [
+    re.compile(r"(?<!Sleeved )Booster Pack$", re.I),
+    re.compile(r"Booster Box$", re.I),
+    re.compile(r"(Starter|Start) Deck(?!.*(Display|Case))", re.I),
+    re.compile(r"(Pack|Deck|Box|Set|Bundle)(?!.*(Display|Case))", re.I),
+]
+
+
+def portada(productos: list[dict], filas: list[dict]) -> str | None:
+    sellados = [p for p in productos if not ext(p, "Number") and p.get("imageCount") and p.get("imageUrl")
+                and not re.search(r"\bcase\b|display|DON!! Card", p["name"], re.I)]
+    for r in PREFERENCIA:
+        for p in sorted(sellados, key=lambda p: p["productId"]):
+            if r.search(p["name"]):
+                return p["imageUrl"]
+    con_precio = sorted((f for f in filas if f["imagen"] and f["precio_cents"]), key=lambda f: -f["precio_cents"])
+    return con_precio[0]["imagen"] if con_precio else None
+
+
 def lee_grupo(cat: int, gid: int):
     return get("/%d/%d/products" % (cat, gid)), get("/%d/%d/prices" % (cat, gid))
 
@@ -292,7 +314,9 @@ def main() -> int:
         for c, (prods, precios) in zip(cols, leidos):
             if prods is None:
                 log("  %s: sin productos (se deja como estaba)" % c["id"]); c["_fallo"] = True; continue
-            cartas.extend(filas_cartas(c, prods, precios or [], ahora))
+            filas = filas_cartas(c, prods, precios or [], ahora)
+            c["logo"] = portada(prods, filas)
+            cartas.extend(filas)
         colecciones.extend(c for c in cols if not c.get("_fallo"))
         log("%s: %d colecciones, %d cartas" % (nombre, len(cols), len(cartas) - n0))
 
