@@ -45,6 +45,8 @@ CATEGORIAS = {
     80: ("dragonball", "dbfw", "Dragon Ball Super Fusion World"),
     27: ("dragonball", "dbs", "Dragon Ball Super Masters"),
     71: ("lorcana", "lor", "Lorcana"),
+    # Pokemon viene de TCGdex; de aqui solo lo que TCGdex no tiene (ver huecos_pokemon).
+    3: ("pokemon", "mcd", "Pokemon (huecos de TCGdex)"),
 }
 
 
@@ -109,6 +111,40 @@ def madre_abr(abr: str) -> str | None:
     """'OP18 RE' -> 'OP18'; 'BT32_PR' -> 'BT32'; 'FB11_PR' -> 'FB11'."""
     m = re.match(r"^(.+?)[ _-](RE|PR)$", abr.strip(), re.I)
     return m.group(1) if m else None
+
+
+# ------------------------------------------------------------------ Pokemon: huecos de TCGdex
+MCD = re.compile(r"^McDonald's Promos (\d{4})$")
+
+
+def huecos_pokemon(grupos: list[dict], ahora: str) -> list[dict]:
+    """Colecciones de McDonald's que TCGdex aun no tiene (tarda meses en subirlas).
+
+    Se guardan como Pokemon con precio de TCGplayer en dolares. Si TCGdex la
+    publica despues, se deja de traer de aqui (la de TCGdex manda) y la nuestra
+    se borra (ver main).
+    """
+    ya = set()
+    if URL and CLAVE:
+        try:
+            filas = sb("GET", "colecciones?select=nombre&juego=eq.pokemon&moneda=eq.EUR&nombre=ilike.*McDonald*").json()
+            ya = {m.group(0) for f in filas for m in [re.search(r"\d{4}", f["nombre"])] if m}
+        except RuntimeError:
+            pass
+    out = []
+    for g in grupos:
+        m = MCD.match(g.get("name") or "")
+        if not m or m.group(1) in ya or int(m.group(1)) < 2025:
+            continue
+        ano = m.group(1)
+        out.append({
+            "id": "mcd%s" % ano[2:], "nombre": "Colección de McDonald's %s" % ano, "juego": "pokemon", "moneda": "USD",
+            "serie_id": "mcd", "serie": "McDonald's", "logo": None, "simbolo": None,
+            "fecha": (g.get("publishedOn") or "")[:10] or None, "n_oficial": None, "n_total": None,
+            "abreviatura": (g.get("abbreviation") or None), "coleccion_radar": None, "padre_id": None,
+            "actualizado": ahora, "_grupo": g["groupId"], "_abr": "",
+        })
+    return out
 
 
 def filas_colecciones(cat: int, grupos: list[dict], ahora: str) -> list[dict]:
@@ -241,13 +277,15 @@ def main() -> int:
 
     colecciones: list[dict] = []
     cartas: list[dict] = []
+    pokemon_leido = False   # solo se borran huecos si hoy se ha podido leer la lista de Pokemon
     for cat, (juego, prefijo, nombre) in CATEGORIAS.items():
         if juegos and juego not in juegos:
             continue
         grupos = get("/%d/groups" % cat)
         if not grupos:
             log("%s: TCGCSV no responde, se salta" % nombre); continue
-        cols = filas_colecciones(cat, grupos, ahora)
+        cols = huecos_pokemon(grupos, ahora) if juego == "pokemon" else filas_colecciones(cat, grupos, ahora)
+        pokemon_leido = pokemon_leido or juego == "pokemon"
         with cf.ThreadPoolExecutor(max_workers=6) as ex:
             leidos = list(ex.map(lambda c: lee_grupo(cat, c["_grupo"]), cols))
         n0 = len(cartas)
@@ -291,6 +329,16 @@ def main() -> int:
 
     upsert("colecciones", colecciones)
     upsert("cartas", cartas)
+    # Huecos de Pokemon que TCGdex ya ha publicado: fuera la copia de TCGplayer.
+    try:
+        hechas = {c["id"] for c in colecciones if c["juego"] == "pokemon"}
+        viejas = sb("GET", "colecciones?select=id&juego=eq.pokemon&moneda=eq.USD").json()
+        sobran = [f["id"] for f in viejas if f["id"] not in hechas]
+        if sobran and pokemon_leido:
+            sb("DELETE", "colecciones?id=in.(%s)" % ",".join(sobran))
+            log("huecos de Pokemon ya en TCGdex, borrados: %s" % ", ".join(sobran))
+    except RuntimeError as e:
+        log("no se han podido revisar los huecos de Pokemon (%s)" % str(e)[:80])
     n_val = sb("POST", "rpc/actualiza_valor_colecciones", json={}).json()
     try:
         n_hist = sb("POST", "rpc/snapshot_historial_cartas", json={}).json()
