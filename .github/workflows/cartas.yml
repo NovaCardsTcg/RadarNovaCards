@@ -45,3 +45,30 @@ jobs:
           if [ "${{ inputs.todo }}" = "true" ]; then ARGS="$ARGS --todo"; fi
           if [ "${{ inputs.seco }}" = "true" ]; then ARGS="$ARGS --seco"; fi
           python cartas_tcgdex.py $ARGS
+
+  # One Piece, Dragon Ball y Lorcana (TCGCSV, precios TCGplayer en USD). Job
+  # aparte: si falla, Pokemon se actualiza igual. Ver cartas_tcgcsv.py.
+  otros-juegos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: cartas
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Sincronizar One Piece, Dragon Ball y Lorcana
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+          CROMEL_APP_URL: ${{ vars.CROMEL_APP_URL }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.seco }}" = "true" ]; then ARGS="--seco"; fi
+          python cartas_tcgcsv.py $ARGS
