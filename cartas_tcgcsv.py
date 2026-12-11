@@ -368,6 +368,13 @@ def main() -> int:
         n_hist = sb("POST", "rpc/snapshot_historial_cartas", json={}).json()
     except RuntimeError as e:
         n_hist = "sin historial (%s)" % str(e)[:70]
+    # TCGplayer no da medias: se sacan del historial (migracion 18). Hay que
+    # llamarla despues de guardar, porque al guardar las medias vuelven a vacio.
+    try:
+        n_med = sb("POST", "rpc/medias_desde_historial", json={}).json()
+        log("medias de 7 y 30 dias desde el historial: %s cartas" % n_med)
+    except RuntimeError as e:
+        log("medias desde el historial: no disponibles (%s)" % str(e)[:80])
     try:
         n_alertas = sb("POST", "rpc/avisa_alertas_carta", json={}).json()
         if n_alertas:
