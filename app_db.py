@@ -259,10 +259,25 @@ def _texto(n: dict) -> tuple[str, str]:
         cuerpo = (n["texto"] or "")[:200]
         tg = "\U0001F4AC <b>%s</b> en «%s»:\n%s" % (esc(titulo), esc(n["titulo"] or ""), esc(cuerpo))
         return titulo, tg
-    if n["tipo"] == "carta":              # alerta de precio de una carta (Cardmarket)
-        titulo = "Bajada · %s" % n["titulo"]
-        tg = "\U0001F4C9 Tu alerta de precio\n<b>%s</b>\nAhora %s en Cardmarket (tu tope: %s)" % (
-            esc(n["titulo"] or ""), esc(_eur(n["precio_cents"]) or "ver precio"), esc(n["palabra"] or ""))
+    if n["tipo"] == "carta":              # alerta de precio de una carta (Cardmarket / TCGplayer)
+        # aviso: bajada / subida (topes de la alerta) o movimiento (aviso de "Mi coleccion",
+        # con el detalle "+25 % en una semana (de ... a ...)" en palabra). Migracion 15.
+        motivo = n.get("aviso") or "bajada"
+        donde = n.get("tienda") or "Cardmarket"
+        if motivo == "movimiento":
+            sube = not (n["palabra"] or "").startswith("-")
+            titulo = "%s · %s" % ("Sube" if sube else "Baja", n["titulo"])
+            tg = "%s Una carta de tu colección se ha movido\n<b>%s</b>\n%s en %s" % (
+                "\U0001F4C8" if sube else "\U0001F4C9", esc(n["titulo"] or ""), esc(n["palabra"] or ""), esc(donde))
+            return titulo, tg
+        sube = motivo == "subida"
+        ahora = _eur(n["precio_cents"]) or "ver precio"
+        if donde == "TCGplayer":          # las cartas de TCGplayer van en dolares
+            ahora = ahora.replace("€", "$")
+        titulo = "%s · %s" % ("Subida" if sube else "Bajada", n["titulo"])
+        tg = "%s Tu alerta de precio\n<b>%s</b>\nAhora %s en %s (%s: %s)" % (
+            "\U0001F4C8" if sube else "\U0001F4C9", esc(n["titulo"] or ""), esc(ahora),
+            esc(donde), "avisar si sube de" if sube else "tu tope", esc(n["palabra"] or ""))
         return titulo, tg
     linea = "%s — %s" % (n["tienda"], _eur(n["precio_cents"]) or "ver precio")
     titulo = "%s · %s" % (ICONO.get(n["aviso"], "").split(" ", 1)[-1].capitalize(), n["titulo"])
