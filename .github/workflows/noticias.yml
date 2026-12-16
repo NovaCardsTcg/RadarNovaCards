@@ -1,6 +1,6 @@
 name: noticias
 
-# Una o dos noticias al dia para cromeltcg.com (ver noticias_ia.py).
+# Una o dos noticias al dia para cromeltcg.com (ver noticias_ia.py), con imagen propia.
 # Se pide un arranque cada 3 horas porque GitHub se salta muchos arranques
 # programados; el propio script respeta el cupo (2 al dia, 5 h entre una y
 # otra), asi que arrancar de mas no cuesta nada: termina sin llamar a la API.

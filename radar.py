@@ -1000,7 +1000,9 @@ def main() -> int:
 
     # Avisos de las alertas de la app (y respuestas a comentarios).
     app_db.envia_pendientes()
-    app_db.recoge_noticias(config, estado)
+    # Titulares de otras webs: apagado desde 12/2026 (solo noticias redactadas, ver noticias_ia.py).
+    if config.get("noticias_agregador", False):
+        app_db.recoge_noticias(config, estado)
     app_db.traduce_noticias_guardadas(estado)
     aviso_reportes = app_db.avisa_reportes(estado)
     if aviso_reportes:

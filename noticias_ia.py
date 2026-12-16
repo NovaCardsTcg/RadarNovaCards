@@ -12,8 +12,14 @@ Flujo de cada ejecucion (la lanza .github/workflows/noticias.yml cada pocas hora
      palabras y solo con los datos de la fuente. Claude puede negarse (rumor, no es
      TCG, poca informacion).
   5. Valida lo que devuelve (longitudes, que cada cifra exista en la fuente, que no
-     copie frases, que no lleve enlaces) y lo guarda en Supabase con la fuente, el
-     enlace y la foto de cabecera de la fuente, con su credito.
+     copie frases, que no lleve enlaces).
+  6. Genera una imagen ilustrativa propia a partir de la noticia (Gemini, sin logos,
+     sin texto ni personajes con derechos), la sube a Supabase Storage y guarda la
+     noticia con el nombre y el enlace de la fuente. Nunca se enlaza la foto de la
+     fuente: si no hay imagen propia, la app pone la portada del juego.
+
+Desde diciembre de 2026 es la unica via de noticias: el agregador de titulares
+(noticias.py) ya no publica salvo que config.json diga "noticias_agregador": true.
 
 Variables de entorno: ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_KEY.
 `--seco` hace todo menos guardar: imprime la noticia que saldria.
@@ -21,6 +27,7 @@ Variables de entorno: ANTHROPIC_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_KEY.
 from __future__ import annotations
 
 import html
+import io
 import json
 import os
 import re
@@ -38,11 +45,12 @@ import noticias
 UA = "Mozilla/5.0 (compatible; CromelBot/1.0; +https://cromeltcg.com)"
 POR_DIA = int(os.environ.get("CROMEL_IA_POR_DIA", "2"))
 HORAS_ENTRE = float(os.environ.get("CROMEL_IA_HORAS_ENTRE", "5"))
-MAX_INTENTOS = 6                 # llamadas a la API por ejecucion, como mucho
+MAX_INTENTOS = 8                 # llamadas a la API por ejecucion, como mucho
 MAX_EDAD_DIAS = 4                # no se cuentan noticias mas viejas
-# Linea final de cada noticia (en cursiva) y el texto con el que se reconocen.
+# Las noticias antiguas acababan con esta linea; ya no se pone y se quita de las que la llevan.
 MARCA_IA_TEXTO = "Texto redactado con ayuda de inteligencia artificial."
 MARCA_IA = "*%s*" % MARCA_IA_TEXTO
+BUCKET = "noticias"              # Supabase Storage, publico: las imagenes propias
 JUEGOS = ("pokemon", "one_piece", "lorcana", "magic", "dragon_ball", "riftbound", "mercado", "funko")
 
 # Fuentes que no tienen feed: se lee su portada y se sacan los enlaces a articulos.
@@ -57,7 +65,7 @@ PORTADAS = [
 NO_NOTICIA = re.compile(
     r"\b(deck ?list|decklist|metagame|tier list|how to|guide to (?:play|build)|best deck|"
     r"my favorite|favorite deck|tournament report|top 8|top 16|rumou?r|leak(?:ed|s)?\b|"
-    r"speculat|prediction|opinion|review:|unboxing|giveaway)\b", re.I)
+    r"speculat|prediction|opinion|review:|unboxing|giveaway|how i (?:almost )?(?:won|top|made)|my (?:\w+ )?run)\b", re.I)
 INTERES = re.compile(
     r"\b(release|releas|reveal|announce|set|expansion|booster|box|prerelease|promo|ban|restrict|"
     r"errata|tournament|championship|worlds|regional|event|price|sale|restock|grading|psa|cgc|"
@@ -79,13 +87,37 @@ def _sb(ruta: str, **kw):
 
 def ya_publicadas() -> tuple[set[str], set[str], list[dict]]:
     """(urls de fuente ya guardadas, slugs, noticias de IA de los ultimos dias)."""
-    r = _sb("noticias?select=slug,fuente_url,juego,publicada_en,cuerpo&order=publicada_en.desc&limit=400")
+    r = _sb("noticias?select=slug,fuente_url,fuente_nombre,imagen_credito,juego,publicada_en,cuerpo&order=publicada_en.desc&limit=400")
     r.raise_for_status()
     filas = r.json()
     urls = {f["fuente_url"] for f in filas}
     slugs = {f["slug"] for f in filas}
-    ia = [f for f in filas if MARCA_IA_TEXTO in (f.get("cuerpo") or "")]
+    ia = [f for f in filas if es_redactada(f)]
     return urls, slugs, ia
+
+
+def es_redactada(f: dict) -> bool:
+    """Noticia escrita por este script: firmada por Cromel y con la web de la que salen los datos."""
+    return MARCA_IA_TEXTO in (f.get("cuerpo") or "") or (
+        f.get("fuente_nombre") == "Cromel" and bool(f.get("fuente_url")) and bool(f.get("imagen_credito")))
+
+
+def sin_marca(cuerpo: str) -> str:
+    return cuerpo.replace(MARCA_IA, "").replace(MARCA_IA_TEXTO, "").rstrip()
+
+
+def quita_marcas() -> None:
+    """Quita la linea de 'redactado con IA' de las noticias que aun la llevan."""
+    r = _sb("noticias?select=slug,cuerpo&cuerpo=ilike.*" + requests.utils.quote("ayuda de inteligencia artificial") + "*")
+    if r.status_code != 200:
+        log("no se pudieron leer las marcas:", r.status_code)
+        return
+    for f in r.json():
+        nuevo = sin_marca(f["cuerpo"])
+        if nuevo != f["cuerpo"]:
+            u = _sb("noticias?slug=eq." + requests.utils.quote(f["slug"]), method="PATCH", json={"cuerpo": nuevo},
+                    headers={"Prefer": "return=minimal"})
+            log("marca quitada:" if u.status_code in (200, 204) else "no se pudo quitar la marca:", f["slug"])
 
 
 def cupo_libre(ia: list[dict], ahora: datetime) -> str | None:
@@ -212,17 +244,19 @@ Reglas estrictas:
 - Usa SOLO datos que aparezcan en el texto de la fuente: fechas, cifras, nombres de sets y productos. No inventes ni deduzcas nada. Si el texto no da un dato, no lo pongas.
 - No copies frases de la fuente: reformula. No traduzcas literalmente párrafos enteros.
 - Mantén los nombres oficiales de sets, cartas y productos tal y como aparecen (no los traduzcas si no los traduce la fuente).
-- Si es un rumor, una filtración, una opinión, una guía de estrategia, una lista de mazos o no trata de juegos de cartas coleccionables ni de figuras Funko Pop, o el texto no tiene información suficiente para unas 150 palabras, responde publicar=false.
+- Si es un rumor, una filtración, una opinión, una guía de estrategia, una lista de mazos o no trata de juegos de cartas coleccionables ni de figuras Funko Pop, o el texto no tiene información suficiente para unas 120 palabras, responde publicar=false.
 - Todo el texto en español de España, incluido el título y el resumen. No dejes frases en inglés (salvo nombres oficiales de sets, cartas y productos).
 - NO menciones de dónde viene la información: ni el nombre de la web de la fuente, ni "según...", ni "de acuerdo con...", ni enlaces. Escribe como si lo contara Cromel.
 - Reescribe de verdad: cambia el orden de las ideas, el enfoque y las expresiones, de modo que no parezca una versión de la fuente. Empieza por lo que más le importe a un coleccionista español (fechas, qué sale, cuándo y dónde).
 - Tono informativo y neutro. Sin primera persona, sin sensacionalismo, sin emojis, sin enlaces, sin llamadas a comprar.
 - Antes de responder, relee el texto y corrige la gramática: concordancias de género y número, tildes y puntuación.
-- titulo: 40-100 caracteres, concreto, sin comillas de clic fácil. resumen: 110-230 caracteres, una o dos frases. cuerpo: 180-380 palabras en 3-5 párrafos cortos separados por línea en blanco; puedes usar un subtítulo con "## " y una lista con "- " solo si ayuda. Formato permitido: párrafos, "## ", "- " y **negrita**.
+- titulo: 40-100 caracteres, concreto, sin comillas de clic fácil. resumen: 110-230 caracteres, una o dos frases. cuerpo: 120-380 palabras en 3-5 párrafos cortos separados por línea en blanco; puedes usar un subtítulo con "## " y una lista con "- " solo si ayuda. Formato permitido: párrafos, "## ", "- " y **negrita**.
 - juego: uno de pokemon, one_piece, lorcana, magic, dragon_ball, riftbound, mercado, funko (mercado = precios, gradeo, ventas, tiendas de cartas; funko = figuras Funko Pop).
 
+- imagen: en INGLÉS, 1-2 frases que describan una foto de estilo editorial que ilustre la noticia sin copiar ninguna foto concreta (por ejemplo, sobres y cartas sobre una mesa, una tienda de cartas, un torneo con jugadores de espaldas, figuras de vinilo en una estantería). Sin marcas, logos, texto, personajes de franquicias ni personas reconocibles.
+
 Responde SOLO con un JSON, sin texto alrededor:
-{"publicar": true|false, "motivo": "una frase", "titulo": "...", "resumen": "...", "cuerpo": "...", "juego": "..."}"""
+{"publicar": true|false, "motivo": "una frase", "titulo": "...", "resumen": "...", "cuerpo": "...", "juego": "...", "imagen": "..."}"""
 
 
 def hay_ia() -> bool:
@@ -298,6 +332,88 @@ def pide_a_ia(c: dict, art: dict) -> dict | None:
         return None
 
 
+# ------------------------------------------------------------------ imagen propia
+MODELOS_IMAGEN = ("gemini-2.5-flash-image", "gemini-3-pro-image-preview")
+ESTILO = ("Photorealistic editorial photo for a trading card game news website, 16:9, natural light, shallow depth of field. "
+          "Strictly no text, no letters, no numbers, no logos, no brand names, no watermarks, no recognizable people, "
+          "no characters from any franchise: cards and packs must show only abstract or blurred artwork. Scene: ")
+
+
+def prompt_imagen(descripcion: str, juego: str) -> str:
+    d = re.sub(r"\s+", " ", descripcion or "").strip()[:400]
+    if not d:
+        d = ("vinyl collectible figures on a shelf" if juego == "funko"
+             else "sealed booster packs and trading cards spread on a wooden table")
+    return ESTILO + d
+
+
+def genera_imagen(prompt: str) -> bytes | None:
+    """PNG/JPEG de Gemini, o None (sin clave, cupo agotado o modelo no disponible)."""
+    if not os.environ.get("GEMINI_API_KEY"):
+        return None
+    import base64
+    cuerpo = {"contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9"}}}
+    for m in [os.environ.get("CROMEL_IA_MODELO_IMAGEN"), *MODELOS_IMAGEN]:
+        if not m:
+            continue
+        try:
+            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m, timeout=180, json=cuerpo,
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"], "content-type": "application/json"})
+        except requests.RequestException as e:
+            log("imagen, red:", str(e)[:80]); continue
+        if r.status_code != 200:
+            log("imagen", m, r.status_code, r.text[:160]); continue
+        try:
+            for parte in r.json()["candidates"][0]["content"]["parts"]:
+                datos = (parte.get("inlineData") or parte.get("inline_data") or {}).get("data")
+                if datos:
+                    return base64.b64decode(datos)
+        except (KeyError, IndexError, ValueError):
+            pass
+        log("imagen", m, "sin imagen en la respuesta")
+    return None
+
+
+def a_webp(datos: bytes, ancho: int = 1280) -> bytes:
+    """Reduce y pasa a WebP (unos 100 KB en vez de 1-2 MB)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return datos
+    im = Image.open(io.BytesIO(datos)).convert("RGB")
+    if im.width > ancho:
+        im = im.resize((ancho, round(im.height * ancho / im.width)))
+    out = io.BytesIO()
+    im.save(out, "WEBP", quality=80, method=6)
+    return out.getvalue()
+
+
+def sube_imagen(nombre: str, datos: bytes) -> str | None:
+    """Sube la imagen al bucket publico y devuelve su URL."""
+    base = os.environ["SUPABASE_URL"].rstrip("/")
+    h = {"apikey": os.environ["SUPABASE_SERVICE_KEY"], "Authorization": "Bearer " + os.environ["SUPABASE_SERVICE_KEY"]}
+    # El bucket se crea la primera vez (si ya existe, Supabase responde 400/409 y no pasa nada).
+    requests.post(f"{base}/storage/v1/bucket", headers=h, timeout=30, json={"id": BUCKET, "name": BUCKET, "public": True})
+    webp = a_webp(datos)
+    tipo = "image/webp" if webp[:4] == b"RIFF" else "image/png"
+    ext = "webp" if tipo == "image/webp" else "png"
+    r = requests.post(f"{base}/storage/v1/object/{BUCKET}/{nombre}.{ext}", data=webp, timeout=60,
+                      headers={**h, "content-type": tipo, "x-upsert": "true", "cache-control": "max-age=31536000"})
+    if r.status_code not in (200, 201):
+        log("subida de imagen", r.status_code, r.text[:160])
+        return None
+    return f"{base}/storage/v1/object/public/{BUCKET}/{nombre}.{ext}"
+
+
+def imagen_propia(r: dict, slug: str) -> str | None:
+    datos = genera_imagen(prompt_imagen(r.get("imagen", ""), r.get("juego", "")))
+    if not datos:
+        log("  sin imagen propia: la app pondra la portada del juego")
+        return None
+    return sube_imagen(slug, datos)
+
+
 # ------------------------------------------------------------------ validacion
 def _norm(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
@@ -319,7 +435,7 @@ def valida(a: dict, fuente: str, fuente_nombre: str = "") -> str | None:
     if not 60 <= len(a["resumen"]) <= 300:
         return "resumen fuera de largo"
     palabras = len(a["cuerpo"].split())
-    if not 140 <= palabras <= 520:
+    if not 110 <= palabras <= 520:
         return f"cuerpo de {palabras} palabras"
     todo = " ".join((a["titulo"], a["resumen"], a["cuerpo"]))
     if re.search(r"https?://|www\.", todo, re.I):
@@ -336,6 +452,8 @@ def valida(a: dict, fuente: str, fuente_nombre: str = "") -> str | None:
         return "demasiado inglés"
     # Cada cifra debe salir de la fuente (los numeros de 1 cifra, "dos", etc. se perdonan).
     fuente_n = _numeros(fuente)
+    anio = datetime.now(timezone.utc).year
+    fuente_n |= {str(anio), str(anio + 1)}          # "en 2027" aunque la fuente solo diga "next year"
     for n in _numeros(todo):
         if len(n) >= 2 and n not in fuente_n:
             return f"cifra que no esta en la fuente: {n}"
@@ -362,6 +480,8 @@ def slug_de(titulo: str, existentes: set[str]) -> str:
 def main(seco: bool = False) -> int:
     ahora = datetime.now(timezone.utc)
     config = json.load(open(os.path.join(os.path.dirname(__file__), "config.json"), encoding="utf-8"))
+    if not seco:
+        quita_marcas()
     urls, slugs, ia = ya_publicadas()
     motivo = None if seco else cupo_libre(ia, ahora)
     if motivo:
@@ -384,7 +504,7 @@ def main(seco: bool = False) -> int:
         if llamadas >= MAX_INTENTOS:
             break
         art = lee_articulo(c["url"])
-        if not art or len(art["texto"]) < 500:
+        if not art or len(art["texto"]) < 300:
             continue
         if art["fecha"] and ahora - art["fecha"] > timedelta(days=MAX_EDAD_DIAS):
             continue
@@ -400,14 +520,16 @@ def main(seco: bool = False) -> int:
         if malo:
             log("  rechazada:", malo)
             continue
-        cuerpo = r["cuerpo"].strip() + f"\n\n{MARCA_IA}"
+        slug = slug_de(r["titulo"], slugs)
+        # imagen_credito guarda el nombre de la web de la que salen los datos ("Informacion de: ...").
         fila = {
-            "slug": slug_de(r["titulo"], slugs), "titulo": r["titulo"].strip(), "resumen": r["resumen"].strip(), "cuerpo": cuerpo,
-            "imagen_url": art["imagen"], "imagen_credito": c["fuente"], "fuente_nombre": "Cromel", "fuente_url": c["url"],
+            "slug": slug, "titulo": r["titulo"].strip(), "resumen": r["resumen"].strip(), "cuerpo": sin_marca(r["cuerpo"].strip()),
+            "imagen_url": None if seco else imagen_propia(r, slug), "imagen_credito": c["fuente"], "fuente_nombre": "Cromel", "fuente_url": c["url"],
             "juego": r["juego"], "origen": "manual", "destacada": False, "publicada": True,
             "publicada_en": ahora.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         if seco:
+            fila["imagen_prompt"] = prompt_imagen(r.get("imagen", ""), r.get("juego", ""))
             print(json.dumps(fila, ensure_ascii=False, indent=1))
             return 0
         resp = _sb("noticias", method="POST", json=fila, headers={"Prefer": "return=minimal"})
