@@ -60,6 +60,10 @@ CASOS = [
     ("amazon", "Ravensburger Nakama Juego cooperativo de One Piece", False),
     ("amazon", "Archivador Cartas, 24 Hojas 432 Bolsillos, Álbum Cartas con Carga Lateral", False),
     ("amazon", "EVORETRO Acrylic Display Case Protector for Pokemon Booster Box - 1-Pack", False),
+    # Cajas "Origin Gameboy": no son producto oficial de Pokémon TCG.
+    ("flashstore", "Pokemon Origin Lenticular Gameboy Booster Box", False),
+    ("flashstore", "Pokemon Origin Gameboy Display", False),
+    ("flashstore", "Pokémon TCG - Dominio Delta - Caja de sobres (Español)", True),
     ("amazon", "Kellogg's Pokemon Cereal de Trigo y Maíz Sabor a Cacao, 350g (Paquete de 2)", False),
     ("amazon", "Pop! Games: Pokemon- Lycanroc (Midday)", False),
     ("amazon", "Pokémon PKW4534-5cm Battle Figure Pack de 2 Torkoal y Bulbasaur", False),
