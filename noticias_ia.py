@@ -35,7 +35,7 @@ import sys
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -255,8 +255,10 @@ Reglas estrictas:
 
 - imagen: en INGLÉS, 1-2 frases que describan una foto de estilo editorial que ilustre la noticia sin copiar ninguna foto concreta (por ejemplo, sobres y cartas sobre una mesa, una tienda de cartas, un torneo con jugadores de espaldas, figuras de vinilo en una estantería). Sin marcas, logos, texto, personajes de franquicias ni personas reconocibles.
 
+- coleccion: el nombre oficial del set, expansión o producto principal del que trata la noticia, exactamente como aparece en la fuente (por ejemplo "Phantasmal Flames" u "OP14 The Azure Sea's Seven"), o "" si no trata de uno concreto.
+
 Responde SOLO con un JSON, sin texto alrededor:
-{"publicar": true|false, "motivo": "una frase", "titulo": "...", "resumen": "...", "cuerpo": "...", "juego": "...", "imagen": "..."}"""
+{"publicar": true|false, "motivo": "una frase", "titulo": "...", "resumen": "...", "cuerpo": "...", "juego": "...", "imagen": "...", "coleccion": "..."}"""
 
 
 def hay_ia() -> bool:
@@ -414,6 +416,196 @@ def imagen_propia(r: dict, slug: str) -> str | None:
     return sube_imagen(slug, datos)
 
 
+# ------------------------------------------------------------------ imagen de la noticia
+# Por orden:
+#   1. la imagen de la web oficial de la marca, cuando la noticia sale de ahi
+#      (material promocional, con su credito);
+#   2. las cartas y la caja de la coleccion de la que habla, del catalogo de
+#      Cromel (TCGdex / TCGplayer, las mismas que ya salen en las fichas);
+#   3. una ilustracion generada; 4. nada (la app pone la portada del juego).
+# Nunca la foto de un medio o de un blog. La carpeta del bucket dice de donde
+# sale (oficial/, coleccion/ o la raiz para las generadas) y la app pone el pie.
+OFICIALES = re.compile(r"^https://(?:[a-z0-9-]+\.)*(?:onepiece-cardgame\.com|pokemon\.com|wizards\.com|disneylorcana\.com|"
+                       r"ravensburger\.[a-z.]+|dbs-cardgame\.com|bandai\.[a-z.]+|funko\.com|riftbound\.leagueoflegends\.com)(?:/|$)", re.I)
+JUEGO_CATALOGO = {"pokemon": "pokemon", "one_piece": "onepiece", "lorcana": "lorcana", "magic": "magic", "dragon_ball": "dragonball"}
+CODIGO = re.compile(r"\b(OP|EB|ST|PRB|FB|FS|SB|ME|SV)[ -]?(\d{1,2})\b", re.I)
+NOMBRE_GENERICO = re.compile(r"^(promo|promos|starter deck|booster|black star|celebrations?|release event)\b", re.I)
+
+
+def es_oficial(url: str | None) -> bool:
+    return bool(url and OFICIALES.match(url))
+
+
+def descarga(url: str) -> bytes | None:
+    try:
+        r = requests.get(url, headers={"User-Agent": UA}, timeout=30)
+    except requests.RequestException:
+        return None
+    if r.status_code != 200 or not r.headers.get("content-type", "").startswith("image/") or len(r.content) > 8_000_000:
+        return None
+    return r.content
+
+
+def lienzo(fotos: list[bytes], ancho: int = 1280, alto: int = 720) -> bytes | None:
+    """Monta las imagenes (cartas, caja) en una cabecera 16:9 sobre un fondo desenfocado de la primera."""
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter
+    except ImportError:
+        return fotos[0] if fotos else None
+    ims = []
+    for d in fotos:
+        try:
+            im = Image.open(io.BytesIO(d)).convert("RGBA")
+        except Exception:
+            continue
+        # Las fotos de producto vienen sobre un cuadrado blanco: fuera el marco.
+        gris = im.convert("L").point(lambda v: 255 if v < 245 else 0)
+        caja = gris.getbbox()
+        if caja and (caja[2] - caja[0]) * (caja[3] - caja[1]) < im.width * im.height * 0.97:
+            im = im.crop(caja)
+        ims.append(im)
+    if not ims:
+        return None
+    base = ims[-1].convert("RGB")
+    k = max(ancho / base.width, alto / base.height)
+    base = base.resize((round(base.width * k) + 1, round(base.height * k) + 1))
+    x0, y0 = (base.width - ancho) // 2, (base.height - alto) // 2
+    fondo = base.crop((x0, y0, x0 + ancho, y0 + alto)).filter(ImageFilter.GaussianBlur(28))
+    fondo = ImageEnhance.Brightness(fondo).enhance(0.45).convert("RGBA")
+    h, hueco = round(alto * 0.8), 28
+    tams = [(round(im.width * h / im.height), h) for im in ims]
+    total = sum(w for w, _ in tams) + hueco * (len(ims) - 1)
+    f = min(1.0, (ancho - 80) / total)
+    tams = [(round(w * f), round(hh * f)) for w, hh in tams]
+    x = (ancho - (sum(w for w, _ in tams) + round(hueco * f) * (len(ims) - 1))) // 2
+    for im, (w, hh) in zip(ims, tams):
+        y = (alto - hh) // 2
+        sombra = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
+        sombra.paste((0, 0, 0, 150), (x + 6, y + 10, x + w + 6, y + hh + 10))
+        fondo = Image.alpha_composite(fondo, sombra.filter(ImageFilter.GaussianBlur(12)))
+        fondo.alpha_composite(im.resize((w, hh)), (x, y))
+        x += w + round(hueco * f)
+    out = io.BytesIO()
+    fondo.convert("RGB").save(out, "PNG")
+    return out.getvalue()
+
+
+def _core(nombre: str) -> str:
+    """'OP19: Come In, World' -> 'come in world'; quita el codigo del principio."""
+    t = re.sub(r"^[A-Za-z]{1,4}-?\d{1,3}[a-z]?\s*[:\-–]\s*", "", nombre or "")
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", _norm(t))).strip()
+
+
+def _codigos(texto: str) -> set[str]:
+    return {(m.group(1) + m.group(2).zfill(2)).upper() for m in CODIGO.finditer(texto or "")}
+
+
+def _cod(t: str) -> str:
+    """'st-37' -> 'ST37', 'me5' -> 'ME05'."""
+    t = re.sub(r"[^A-Z0-9]", "", t.upper())
+    m = re.match(r"([A-Z]+)(\d+)$", t)
+    return m.group(1) + m.group(2).zfill(2) if m else t
+
+
+def _nombres_en() -> dict[str, str]:
+    """Nombre en ingles -> id de las colecciones de Pokemon (TCGdex, API publica)."""
+    try:
+        r = requests.get("https://api.tcgdex.net/v2/en/sets", headers={"User-Agent": UA}, timeout=30)
+        return {x["id"]: x["name"] for x in r.json()} if r.status_code == 200 else {}
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return {}
+
+
+def busca_coleccion(r: dict, art: dict) -> dict | None:
+    """La coleccion del catalogo de la que trata la noticia, buscando por codigo (OP14, ME05...) o por nombre en los titulos."""
+    juego = JUEGO_CATALOGO.get(r.get("juego", ""))
+    if not juego:
+        return None
+    resp = _sb(f"colecciones?select=id,nombre,abreviatura,logo,fecha&juego=eq.{juego}&order=fecha.desc.nullslast&limit=500")
+    filas = resp.json() if resp.status_code == 200 else []
+    if not filas:
+        return None
+    texto = " ".join((r.get("coleccion") or "", r.get("titulo") or "", art.get("titulo") or ""))
+    plano = " " + re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", _norm(texto))) + " "
+    cods = _codigos(texto)
+    en = _nombres_en() if juego == "pokemon" else {}
+    mejor, nota = None, 0
+    for f in filas:
+        ids = {_cod(f["id"].split("-", 1)[-1]), _cod(f.get("abreviatura") or "")}
+        p = 0
+        if cods & ids:
+            p = 100 - len(f["id"])                   # el codigo exacto; 'op-op19' antes que 'op-op19-re'
+        for nom in (f.get("nombre"), en.get(f["id"])):
+            c = _core(nom or "")
+            if len(c) >= 6 and not NOMBRE_GENERICO.match(c) and f" {c} " in plano:
+                p = max(p, 50 + len(c))
+        if p > nota:
+            mejor, nota = f, p
+    return mejor
+
+
+def _grande(u: str) -> str:
+    if "tcgplayer-cdn" in u:
+        return re.sub(r"_\d+w\.jpg$", "_in_1000x1000.jpg", u)
+    if "assets.tcgdex.net" in u and not re.search(r"\.(png|webp|jpg)$", u):
+        return u + "/high.webp"
+    return u
+
+
+def fotos_coleccion(col: dict) -> list[str]:
+    """La caja (si la hay) y las cartas mas caras de la coleccion: hasta 3 imagenes."""
+    urls = []
+    if col.get("logo") and "tcgplayer-cdn" in col["logo"]:   # en los juegos de TCGplayer el 'logo' es la foto del producto
+        urls.append(_grande(col["logo"]))
+    resp = _sb(f"cartas?select=imagen&coleccion_id=eq.{col['id']}&imagen=not.is.null&order=precio_cents.desc.nullslast&limit=6")
+    vistas = set()
+    for c in (resp.json() if resp.status_code == 200 else []):
+        if len(urls) >= 3:
+            break
+        if c["imagen"] not in vistas:
+            vistas.add(c["imagen"])
+            urls.append(_grande(c["imagen"]))
+    return urls
+
+
+def elige_imagen(c: dict, art: dict, r: dict, slug: str, seco: bool = False) -> str | None:
+    """URL de la imagen de cabecera (o, en seco, que imagen se usaria)."""
+    # 1. Web oficial de la marca
+    img = art.get("imagen")
+    if es_oficial(c.get("url")) and img and (es_oficial(img) or urlparse(img).netloc == urlparse(c["url"]).netloc):
+        if seco:
+            return "oficial: " + img
+        datos = descarga(img)
+        if datos:
+            try:
+                from PIL import Image
+                im = Image.open(io.BytesIO(datos))
+                if im.width / max(im.height, 1) < 1.3:      # cuadrada o vertical: va sobre el fondo
+                    datos = lienzo([datos]) or datos
+            except Exception:
+                pass
+            url = sube_imagen("oficial/" + slug, datos)
+            if url:
+                log("  imagen: la de la web oficial")
+                return url
+    # 2. Catalogo de Cromel
+    col = busca_coleccion(r, art)
+    if col:
+        urls = fotos_coleccion(col)
+        if seco:
+            return "coleccion %s: %s" % (col["id"], ", ".join(urls)) if urls else "coleccion %s sin imagenes" % col["id"]
+        datos = lienzo([d for d in (descarga(u) for u in urls) if d])
+        if datos:
+            url = sube_imagen("coleccion/" + slug, datos)
+            if url:
+                log("  imagen: cartas de", col["nombre"])
+                return url
+    # 3. Ilustracion generada (4: nada)
+    if seco:
+        return "ilustrativa: " + prompt_imagen(r.get("imagen", ""), r.get("juego", ""))
+    return imagen_propia(r, slug)
+
+
 # ------------------------------------------------------------------ validacion
 def _norm(t: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
@@ -524,12 +716,11 @@ def main(seco: bool = False) -> int:
         # imagen_credito guarda el nombre de la web de la que salen los datos ("Informacion de: ...").
         fila = {
             "slug": slug, "titulo": r["titulo"].strip(), "resumen": r["resumen"].strip(), "cuerpo": sin_marca(r["cuerpo"].strip()),
-            "imagen_url": None if seco else imagen_propia(r, slug), "imagen_credito": c["fuente"], "fuente_nombre": "Cromel", "fuente_url": c["url"],
+            "imagen_url": elige_imagen(c, art, r, slug, seco), "imagen_credito": c["fuente"], "fuente_nombre": "Cromel", "fuente_url": c["url"],
             "juego": r["juego"], "origen": "manual", "destacada": False, "publicada": True,
             "publicada_en": ahora.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         if seco:
-            fila["imagen_prompt"] = prompt_imagen(r.get("imagen", ""), r.get("juego", ""))
             print(json.dumps(fila, ensure_ascii=False, indent=1))
             return 0
         resp = _sb("noticias", method="POST", json=fila, headers={"Prefer": "return=minimal"})

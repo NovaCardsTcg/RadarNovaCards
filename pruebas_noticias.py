@@ -82,5 +82,56 @@ n.genera_imagen = lambda prompt: None
 n.main()
 ok((llamadas["post"] or {}).get("imagen_url", "x") is None, "sin imagen propia: sin foto, no la de la fuente")
 
+# --- imagen: web oficial, coleccion del catalogo o ilustracion
+import io
+from PIL import Image
+
+
+def png(w, h, color=(200, 30, 30)):
+    b = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(b, "PNG")
+    return b.getvalue()
+
+
+ok(n.es_oficial("https://en.onepiece-cardgame.com/news/x") and n.es_oficial("https://tcg.pokemon.com/es-es/a")
+   and not n.es_oficial("https://www.pokebeach.com/2026/x") and not n.es_oficial("https://pokemon.com.evil.net/x"), "reconoce las webs oficiales")
+ok(n._cod("st-37") == "ST37" and n._cod("me5") == "ME05" and n._codigos("Nueva OP-14 y la EB 5") == {"OP14", "EB05"}, "normaliza los codigos de coleccion")
+ok(n._core("OP19: Come In, World") == "come in world", "nombre de coleccion sin el codigo")
+lz = Image.open(io.BytesIO(n.lienzo([png(400, 560), png(1000, 1000, (255, 255, 255))])))
+ok(lz.size == (1280, 720), "la cabecera montada es 16:9")
+
+COLS = [{"id": "op-op19-re", "nombre": "OP19: Come In, World Release Event Cards", "abreviatura": "OP19 RE", "logo": None},
+        {"id": "op-op19", "nombre": "OP19: Come In, World", "abreviatura": "OP19", "logo": "https://tcgplayer-cdn.tcgplayer.com/product/1_200w.jpg"},
+        {"id": "op-op18", "nombre": "OP18: The Dominance of God", "abreviatura": "OP18", "logo": None}]
+
+
+def sb2(ruta, **kw):
+    if ruta.startswith("colecciones"):
+        return R(200, COLS)
+    if ruta.startswith("cartas"):
+        return R(200, [{"imagen": "https://tcgplayer-cdn.tcgplayer.com/product/2_200w.jpg"}, {"imagen": "https://tcgplayer-cdn.tcgplayer.com/product/3_200w.jpg"}])
+    return sb(ruta, **kw)
+
+
+n._sb = sb2
+ok(n.busca_coleccion({"juego": "one_piece", "titulo": "La OP-19 llega en marzo", "coleccion": ""}, {"titulo": ""})["id"] == "op-op19", "encuentra la coleccion por codigo (y no la del evento)")
+ok(n.busca_coleccion({"juego": "one_piece", "titulo": "Todo sobre The Dominance of God", "coleccion": ""}, {"titulo": ""})["id"] == "op-op18", "encuentra la coleccion por nombre")
+ok(n.busca_coleccion({"juego": "one_piece", "titulo": "Nuevo torneo regional en Madrid", "coleccion": ""}, {"titulo": ""}) is None, "sin coleccion si no la nombra")
+ok(n.fotos_coleccion(COLS[1])[0].endswith("1_in_1000x1000.jpg") and len(n.fotos_coleccion(COLS[1])) == 3, "caja y cartas en grande")
+
+subidas = []
+n.sube_imagen = lambda nombre, datos: (subidas.append(nombre), f"https://x.supabase.co/storage/v1/object/public/noticias/{nombre}.webp")[1]
+n.descarga = lambda u: png(1200, 630) if "oficial" in u else png(400, 560)
+n.genera_imagen = lambda prompt: b"PNG"
+ofi = {"url": "https://en.onepiece-cardgame.com/news/2026/12/01/abc"}
+u = n.elige_imagen(ofi, {"imagen": "https://en.onepiece-cardgame.com/img/oficial.webp", "titulo": ""}, {"juego": "one_piece", "titulo": "OP19"}, "s1")
+ok(u.endswith("/noticias/oficial/s1.webp"), "noticia de la web oficial: su imagen")
+blog = {"url": "https://onepiece.gg/op19"}
+u = n.elige_imagen(blog, {"imagen": "https://onepiece.gg/foto.jpg", "titulo": ""}, {"juego": "one_piece", "titulo": "La OP19 en marzo"}, "s2")
+ok(u.endswith("/noticias/coleccion/s2.webp"), "noticia de un blog sobre una coleccion: las cartas del catalogo, no la foto del blog")
+u = n.elige_imagen(blog, {"imagen": "https://onepiece.gg/foto.jpg", "titulo": ""}, {"juego": "one_piece", "titulo": "Torneo en Madrid"}, "s3")
+ok(u.endswith("/noticias/s3.webp"), "sin coleccion: la ilustracion")
+ok(n.elige_imagen(blog, {"imagen": None, "titulo": ""}, {"juego": "one_piece", "titulo": "La OP19"}, "s4", seco=True).startswith("coleccion op-op19"), "en seco dice que imagen usaria")
+
 print("TODO OK" if not malos else "%d MAL" % malos)
 sys.exit(1 if malos else 0)
