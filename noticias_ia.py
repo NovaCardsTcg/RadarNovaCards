@@ -54,18 +54,34 @@ BUCKET = "noticias"              # Supabase Storage, publico: las imagenes propi
 JUEGOS = ("pokemon", "one_piece", "lorcana", "magic", "dragon_ball", "riftbound", "mercado", "funko")
 
 # Fuentes que no tienen feed: se lee su portada y se sacan los enlaces a articulos.
+# Las oficiales primero (comprobadas el 21/12/2026: dan los enlaces sin JavaScript).
+# pokemon.com no vale: un muro antibots (Incapsula) responde a todo.
 PORTADAS = [
+    {"nombre": "Magic: The Gathering", "max": 6, "url": "https://magic.wizards.com/en/news", "juego": "magic",
+     "patron": r"(?:https://magic\.wizards\.com)?/en/news/(?!archive)(?:announcements|feature|making-magic|magic-story)/[a-z0-9-]+(?=[\"?#])"},
+    {"nombre": "Dragon Ball Super Card Game", "max": 6, "url": "https://www.dbs-cardgame.com/fw/en/archive/?subcategory=news&series=fw_real", "juego": "dragon_ball",
+     "patron": r"(?:https://www\.dbs-cardgame\.com)?/fw/en/news/\d+_\d+\.html", "fuera": r"/(01_115|01_31)\.html$"},
+    {"nombre": "Riftbound", "max": 6, "url": "https://playriftbound.com/es-es/news/", "juego": "riftbound",
+     "patron": r"(?:https://playriftbound\.com)?/es-es/news/[a-z-]+/[a-z0-9-]+(?=/?\")"},
     {"nombre": "PokeBeach", "url": "https://www.pokebeach.com/", "juego": "pokemon",
      "patron": r"https://www\.pokebeach\.com/20\d\d/\d\d/[a-z0-9-]+"},
     {"nombre": "One Piece Card Game", "url": "https://en.onepiece-cardgame.com/news/", "juego": "one_piece",
      "patron": r"(?:https://en\.onepiece-cardgame\.com)?/onepiececg/bccard/en/news/20\d\d/\d\d/\d\d/[A-Za-z0-9]+/?"},
 ]
 
+# Feeds oficiales (ademas de los de config.json, que se usan tambien para los titulares).
+FEEDS_OFICIALES = [{"nombre": "Disney Lorcana", "url": "https://disneylorcana.com/en/feed/", "juego": "lorcana"}]
+
+# Peso de cada fuente al elegir: las oficiales primero; los blogs de estrategia, al final.
+PESO_FUENTE = {"MTG Rocks": -3, "Dexerto": -1, "PC Gamer": -1, "Eurogamer": -1}
+
 # Titulares que no son noticia: estrategia, listas de mazos, rumores.
 NO_NOTICIA = re.compile(
     r"\b(deck ?list|decklist|metagame|tier list|how to|guide to (?:play|build)|best deck|"
     r"my favorite|favorite deck|tournament report|top 8|top 16|rumou?r|leak(?:ed|s)?\b|"
-    r"speculat|prediction|opinion|review:|unboxing|giveaway|how i (?:almost )?(?:won|top|made)|my (?:\w+ )?run)\b", re.I)
+    r"speculat|prediction|opinion|review:|unboxing|giveaway|how i (?:almost )?(?:won|top|made)|my (?:\w+ )?run|"
+    r"(?<!starter )(?<!commander )(?<!theme )(?<!booster )decks?|(?<!mazo de )(?<!mazos de )mazos? (?:de|con|para) (?:modern|standard|pioneer|pauper|legacy|commander)|combo|brew|archetype|budget|modern|pioneer|pauper|legacy format|vintage|standard format|"
+    r"arena|mtgo|magic online|metagame|meta)\b", re.I)
 INTERES = re.compile(
     r"\b(release|releas|reveal|announce|set|expansion|booster|box|prerelease|promo|ban|restrict|"
     r"errata|tournament|championship|worlds|regional|event|price|sale|restock|grading|psa|cgc|"
@@ -135,6 +151,8 @@ def cupo_libre(ia: list[dict], ahora: datetime) -> str | None:
 def _get(url: str) -> str | None:
     try:
         r = requests.get(url, headers={"User-Agent": UA, "Accept-Language": "en,es;q=0.8"}, timeout=25)
+        if "charset" not in r.headers.get("content-type", "").lower():
+            r.encoding = r.apparent_encoding       # dbs-cardgame.com no lo declara
         return r.text if r.status_code == 200 else None
     except requests.RequestException:
         return None
@@ -161,6 +179,23 @@ def _fecha(s: str | None) -> datetime | None:
 MALA_IMAGEN = re.compile(r"logo|favicon|avatar|default|placeholder|sprite|icon", re.I)
 
 
+MESES_EN = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+
+
+def fecha_de_url(url: str) -> datetime | None:
+    """La fecha que llevan muchas URLs: /2026/12/04/ o ...-december-14-2026."""
+    m = re.search(r"/(20\d\d)/(\d\d)/(\d\d)/", url)
+    if m:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=timezone.utc)
+    m = re.search(r"(%s)-(\d{1,2})-(20\d\d)" % "|".join(MESES_EN), url.lower())
+    if m:
+        return datetime(int(m.group(3)), MESES_EN.index(m.group(1)) + 1, int(m.group(2)), tzinfo=timezone.utc)
+    m = re.search(r"/(20\d\d)/(\d\d)/", url)
+    if m:
+        return datetime(int(m.group(1)), int(m.group(2)), 28, tzinfo=timezone.utc)   # solo mes: el final, por si acaso
+    return None
+
+
 def lee_articulo(url: str) -> dict | None:
     """Titulo, foto, fecha y texto limpio de un articulo."""
     txt = _get(url)
@@ -168,7 +203,10 @@ def lee_articulo(url: str) -> dict | None:
         return None
     sopa = BeautifulSoup(txt, "lxml")
     titulo = _meta(sopa, "og:title", "twitter:title") or (sopa.title.get_text(strip=True) if sopa.title else "")
-    titulo = re.sub(r"\s*[-|–]\s*(PokeBeach|ONE PIECE CARD GAME|One Piece Card Game).*$", "", titulo).strip()
+    titulo = re.sub(r"\s*[-|–]\s*(PokeBeach|ONE PIECE CARD GAME|One Piece Card Game|Disney Lorcana|Magic: The Gathering|Riftbound|DRAGON BALL SUPER CARD GAME).*$",
+                    "", html.unescape(titulo), flags=re.I).strip()
+    if (len(titulo) < 15 or titulo.startswith("[")) and sopa.find("h1"):     # og:title vago ("[DIGITAL ver.]")
+        titulo = sopa.find("h1").get_text(" ", strip=True) or titulo
     for malo in sopa.select("script, style, nav, footer, aside, form, header, noscript, .comments, #comments"):
         malo.decompose()
     cont = (sopa.select_one(".entry-content") or sopa.select_one("[itemprop=articleBody]")
@@ -193,7 +231,7 @@ def lee_articulo(url: str) -> dict | None:
                 img = src
                 break
     return {"titulo": html.unescape(titulo), "imagen": img if img and img.startswith("https://") else None,
-            "fecha": _fecha(_meta(sopa, "article:published_time", "og:updated_time")), "texto": texto}
+            "fecha": _fecha(_meta(sopa, "article:published_time", "og:updated_time")) or fecha_de_url(url), "texto": texto}
 
 
 def candidatas(config: dict, ahora: datetime) -> list[dict]:
@@ -206,12 +244,14 @@ def candidatas(config: dict, ahora: datetime) -> list[dict]:
         vistos = []
         for m in re.finditer(p["patron"], txt):
             u = urljoin(p["url"], m.group(0)).rstrip("/")
+            if p.get("fuera") and re.search(p["fuera"], u):
+                continue
             if u not in vistos:
                 vistos.append(u)
         log("%-22s %2d enlaces" % (p["nombre"], len(vistos)))
-        for u in vistos[:12]:
+        for u in vistos[:p.get("max", 12)]:
             out.append({"fuente": p["nombre"], "url": u, "juego": p["juego"], "titulo": u.rsplit("/", 1)[-1].replace("-", " ")})
-    for f in config.get("noticias_feeds", []):
+    for f in [*FEEDS_OFICIALES, *config.get("noticias_feeds", [])]:
         try:
             for x in noticias.lee_feed(f, dias=MAX_EDAD_DIAS):
                 out.append({"fuente": f["nombre"], "url": x["fuente_url"], "juego": x.get("juego") or f.get("juego"),
@@ -228,6 +268,9 @@ def puntua(c: dict, por_juego: dict[str, int]) -> float:
         return -1
     if INTERES.search(t):
         s += 2
+    if es_oficial(c.get("url")):
+        s += 4
+    s += PESO_FUENTE.get(c.get("fuente", ""), 0)
     j = c.get("juego") or noticias.juego_de(t, None) or "tcg"
     s += 3 - min(por_juego.get(j, 0), 3)          # prioridad al juego con menos noticias esta semana
     if c.get("fecha"):
@@ -413,6 +456,86 @@ def sube_imagen(nombre: str, datos: bytes) -> str | None:
     return f"{base}/storage/v1/object/public/{BUCKET}/{nombre}.{ext}"
 
 
+# ------------------------------------------------------------------ portada propia (sin IA)
+# Cuando no hay imagen oficial ni cartas de la coleccion: fondo de Cromel con el
+# color del juego, su logo (assets/juegos, uso nominativo) y el titular. Se hace
+# aqui con Pillow, asi que no falla nunca por cupo ni por facturacion de la API.
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+COLOR_JUEGO = {"pokemon": (255, 203, 5), "one_piece": (226, 54, 54), "lorcana": (155, 120, 230), "magic": (240, 128, 48),
+               "dragon_ball": (255, 150, 20), "riftbound": (70, 170, 240), "mercado": (40, 205, 150), "funko": (90, 170, 255)}
+NOMBRE_JUEGO = {"pokemon": "Pokémon TCG", "one_piece": "One Piece Card Game", "lorcana": "Disney Lorcana", "magic": "Magic: The Gathering",
+                "dragon_ball": "Dragon Ball Super Card Game", "riftbound": "Riftbound", "mercado": "Mercado TCG", "funko": "Funko Pop", "tcg": "TCG"}
+
+
+def _fuente(tam: int):
+    from PIL import ImageFont
+    f = ImageFont.truetype(os.path.join(ASSETS, "Baloo2.ttf"), tam)
+    try:
+        f.set_variation_by_name("ExtraBold")
+    except Exception:
+        pass
+    return f
+
+
+def _lineas(dib, texto: str, fuente, ancho: int) -> list[str]:
+    out, linea = [], ""
+    for p in texto.split():
+        prueba = (linea + " " + p).strip()
+        if dib.textlength(prueba, font=fuente) <= ancho or not linea:
+            linea = prueba
+        else:
+            out.append(linea)
+            linea = p
+    return out + ([linea] if linea else [])
+
+
+def portada(titulo: str, juego: str, ancho: int = 1280, alto: int = 720) -> bytes | None:
+    """PNG 16:9 con el titular, el logo del juego y la marca de Cromel."""
+    try:
+        from PIL import Image, ImageDraw, ImageFilter
+    except ImportError:
+        return None
+    color = COLOR_JUEGO.get(juego, (255, 196, 0))
+    fondo = Image.new("RGB", (ancho, alto), (7, 24, 39))
+    # Brillo del color del juego arriba a la derecha y una banda a la izquierda.
+    brillo = Image.new("L", (ancho, alto), 0)
+    ImageDraw.Draw(brillo).ellipse((ancho * 0.45, -alto * 0.6, ancho * 1.4, alto * 0.9), fill=120)
+    brillo = brillo.filter(ImageFilter.GaussianBlur(140))
+    fondo = Image.composite(Image.new("RGB", (ancho, alto), color), fondo, brillo)
+    d = ImageDraw.Draw(fondo)
+    d.rectangle((0, 0, 14, alto), fill=color)
+    x = 80
+    # Logo del juego (o el de Cromel) arriba.
+    logo_f = os.path.join(ASSETS, "juegos", f"{juego}.png")
+    y = 70
+    if os.path.exists(logo_f):
+        logo = Image.open(logo_f).convert("RGBA")
+        logo.thumbnail((360, 130))
+        fondo.paste(logo, (x, y), logo)
+        y += logo.height + 40
+    else:
+        d.text((x, y), NOMBRE_JUEGO.get(juego, "TCG").upper(), font=_fuente(40), fill=color)
+        y += 90
+    # Titular: lo mas grande que quepa en 4 lineas.
+    zona = alto - y - 140
+    for tam in (78, 70, 62, 56, 50, 44):
+        f = _fuente(tam)
+        ls = _lineas(d, titulo, f, ancho - x - 110)
+        if len(ls) * tam * 1.12 <= zona and len(ls) <= 4:
+            break
+    for i, l in enumerate(ls[:4]):
+        d.text((x, y + i * tam * 1.12), l, font=f, fill=(255, 255, 255))
+    # Pie: marca de Cromel.
+    icono_f = os.path.join(ASSETS, "cromel.png")
+    if os.path.exists(icono_f):
+        ic = Image.open(icono_f).convert("RGBA").resize((56, 56))
+        fondo.paste(ic, (x, alto - 100), ic)
+    d.text((x + 72, alto - 96), "Noticias · cromeltcg.com", font=_fuente(34), fill=(220, 230, 240))
+    out = io.BytesIO()
+    fondo.save(out, "PNG")
+    return out.getvalue()
+
+
 def imagen_propia(r: dict, slug: str) -> str | None:
     datos = genera_imagen(prompt_imagen(r.get("imagen", ""), r.get("juego", "")))
     if not datos:
@@ -427,11 +550,12 @@ def imagen_propia(r: dict, slug: str) -> str | None:
 #      (material promocional, con su credito);
 #   2. las cartas y la caja de la coleccion de la que habla, del catalogo de
 #      Cromel (TCGdex / TCGplayer, las mismas que ya salen en las fichas);
-#   3. una ilustracion generada; 4. nada (la app pone la portada del juego).
+#   3. una portada propia con el titular y el logo del juego (Pillow, sin IA);
+#   4. una ilustracion generada; 5. nada (la app pone la portada del juego).
 # Nunca la foto de un medio o de un blog. La carpeta del bucket dice de donde
 # sale (oficial/, coleccion/ o la raiz para las generadas) y la app pone el pie.
 OFICIALES = re.compile(r"^https://(?:[a-z0-9-]+\.)*(?:onepiece-cardgame\.com|pokemon\.com|wizards\.com|disneylorcana\.com|"
-                       r"ravensburger\.[a-z.]+|dbs-cardgame\.com|bandai\.[a-z.]+|funko\.com|riftbound\.leagueoflegends\.com)(?:/|$)", re.I)
+                       r"ravensburger\.[a-z.]+|dbs-cardgame\.com|bandai\.[a-z.]+|funko\.com|riftbound\.leagueoflegends\.com|playriftbound\.com|cmsassets\.rgpub\.io)(?:/|$)", re.I)
 JUEGO_CATALOGO = {"pokemon": "pokemon", "one_piece": "onepiece", "lorcana": "lorcana", "magic": "magic", "dragon_ball": "dragonball"}
 CODIGO = re.compile(r"\b(OP|EB|ST|PRB|FB|FS|SB|ME|SV)[ -]?(\d{1,2})\b", re.I)
 NOMBRE_GENERICO = re.compile(r"^(promo|promos|starter deck|booster|black star|celebrations?|release event)\b", re.I)
@@ -641,9 +765,15 @@ def elige_imagen(c: dict, art: dict, r: dict, slug: str, seco: bool = False) -> 
             if url:
                 log("  imagen: cartas de", col["nombre"])
                 return url
-    # 3. Ilustracion generada (4: nada)
+    # 3. Portada propia con el titular (sin IA: no falla); 4. ilustracion generada
     if seco:
-        return "ilustrativa: " + prompt_imagen(r.get("imagen", ""), r.get("juego", ""))
+        return "portada propia: " + r.get("titulo", "")
+    datos = portada(r.get("titulo", ""), r.get("juego", ""))
+    if datos:
+        url = sube_imagen("portada/" + slug, datos)
+        if url:
+            log("  imagen: portada propia")
+            return url
     return imagen_propia(r, slug)
 
 

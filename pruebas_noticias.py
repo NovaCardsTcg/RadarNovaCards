@@ -75,15 +75,18 @@ n.main()
 fila = llamadas["post"] or {}
 ok(bool(fila), "publica la noticia")
 ok("inteligencia artificial" not in fila.get("cuerpo", ""), "sin la linea de IA aunque la devuelva el modelo")
-ok(fila.get("imagen_url", "").endswith("/noticias/%s.webp" % fila.get("slug")) and "pokebeach" not in fila.get("imagen_url", ""), "imagen propia, nunca la de la fuente")
+ok(fila.get("imagen_url", "").endswith("/noticias/portada/%s.webp" % fila.get("slug")) and "pokebeach" not in fila.get("imagen_url", ""), "portada propia, nunca la foto de la fuente")
 ok(fila.get("imagen_credito") == "PokeBeach" and fila.get("fuente_url", "").startswith("https://www.pokebeach.com/"), "guarda la fuente para 'Informacion de'")
 ok(any("vieja" in r and j["cuerpo"] == "Hola." for r, j in llamadas["patch"]), "limpia la marca de las noticias antiguas")
 
-# Sin imagen generada: se guarda sin foto (la app pone la portada del juego)
+# Si ni la portada propia sale (sin Pillow) ni hay imagen generada: sin foto (la app pone la del juego)
 llamadas["post"] = None
 n.genera_imagen = lambda prompt: None
+_portada = n.portada
+n.portada = lambda titulo, juego: None
 n.main()
-ok((llamadas["post"] or {}).get("imagen_url", "x") is None, "sin imagen propia: sin foto, no la de la fuente")
+n.portada = _portada
+ok((llamadas["post"] or {}).get("imagen_url", "x") is None, "sin portada ni imagen generada: sin foto, no la de la fuente")
 
 # --- imagen: web oficial, coleccion del catalogo o ilustracion
 import io
@@ -133,7 +136,11 @@ blog = {"url": "https://onepiece.gg/op19"}
 u = n.elige_imagen(blog, {"imagen": "https://onepiece.gg/foto.jpg", "titulo": ""}, {"juego": "one_piece", "titulo": "La OP19 en marzo"}, "s2")
 ok(u.endswith("/noticias/coleccion/s2.webp"), "noticia de un blog sobre una coleccion: las cartas del catalogo, no la foto del blog")
 u = n.elige_imagen(blog, {"imagen": "https://onepiece.gg/foto.jpg", "titulo": ""}, {"juego": "one_piece", "titulo": "Torneo en Madrid"}, "s3")
-ok(u.endswith("/noticias/s3.webp"), "sin coleccion: la ilustracion")
+ok(u.endswith("/noticias/portada/s3.webp"), "sin coleccion: la portada propia")
+png = n.portada("Un titular bastante largo para comprobar que el texto se reparte en varias lineas", "riftbound")
+from PIL import Image
+ok(Image.open(io.BytesIO(png)).size == (1280, 720), "la portada propia es 16:9")
+ok(bool(n.NO_NOTICIA.search("Devoted Druid combo in Modern")) and not n.NO_NOTICIA.search("Starter Deck ST-38 revealed"), "fuera la estrategia; los mazos de inicio si son noticia")
 ok(n.elige_imagen(blog, {"imagen": None, "titulo": ""}, {"juego": "one_piece", "titulo": "La OP19"}, "s4", seco=True).startswith("coleccion op-op19"), "en seco dice que imagen usaria")
 
 # Datos propios de Cromel para la seccion final de la noticia
@@ -142,6 +149,9 @@ n._sb = lambda ruta, **kw: R(200, [{"nombre": "Luffy", "local_id": "OP19-001", "
 d = n.datos_cromel({"id": "op-op19", "nombre": "OP19", "fecha": "2026-03-13"})
 ok("13 de marzo de 2026" in d and "Luffy (OP19-001, SEC): 1.234,00 $" in d and "TCGplayer" in d, "datos de la coleccion para la IA")
 ok(n.datos_cromel(None) == "", "sin coleccion no hay datos")
+
+ok(n.fecha_de_url("https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026").day == 14
+   and n.fecha_de_url("https://x.com/news/2026/12/04/abc").month == 12 and n.fecha_de_url("https://x.com/a") is None, "fecha sacada de la URL")
 
 print("TODO OK" if not malos else "%d MAL" % malos)
 sys.exit(1 if malos else 0)
