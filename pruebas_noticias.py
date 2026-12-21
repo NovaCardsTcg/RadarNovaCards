@@ -59,7 +59,10 @@ def sb(ruta, **kw):
 
 
 cuerpo = ("La expansión Flowing Fists llegará a las tiendas el 13 de marzo con un total de 120 cartas nuevas para el juego. "
-          "Desde hoy ya se pueden reservar las cajas de sobres y las Elite Trainer Box en la tienda oficial de la marca. ") * 3
+          "Desde hoy ya se pueden reservar las cajas de sobres y las Elite Trainer Box en la tienda oficial de la marca. ") * 4 + (
+          "\n\n## Por qué importa\n\nQuien colecciona desde España suele encontrar las primeras cajas en preventa a precios altos, "
+          "así que conviene comparar varias tiendas antes de reservar y esperar a las primeras semanas si no hay prisa. "
+          "Para quien juega, las cartas nuevas pueden cambiar los mazos de los torneos locales.")
 n._sb = sb
 n.candidatas = lambda cfg, ahora: [{"fuente": "PokeBeach", "url": "https://www.pokebeach.com/2026/12/flowing-fists", "juego": "pokemon", "titulo": "flowing fists preorders"}]
 n.lee_articulo = lambda u: {"titulo": "Flowing Fists preorders", "imagen": "https://www.pokebeach.com/foto.jpg", "fecha": None, "texto": fuente}
@@ -132,6 +135,13 @@ ok(u.endswith("/noticias/coleccion/s2.webp"), "noticia de un blog sobre una cole
 u = n.elige_imagen(blog, {"imagen": "https://onepiece.gg/foto.jpg", "titulo": ""}, {"juego": "one_piece", "titulo": "Torneo en Madrid"}, "s3")
 ok(u.endswith("/noticias/s3.webp"), "sin coleccion: la ilustracion")
 ok(n.elige_imagen(blog, {"imagen": None, "titulo": ""}, {"juego": "one_piece", "titulo": "La OP19"}, "s4", seco=True).startswith("coleccion op-op19"), "en seco dice que imagen usaria")
+
+# Datos propios de Cromel para la seccion final de la noticia
+ok(n._precio(48725, "EUR") == "487,25 €" and n._precio(123400, "USD") == "1.234,00 $", "precios en formato español")
+n._sb = lambda ruta, **kw: R(200, [{"nombre": "Luffy", "local_id": "OP19-001", "rareza": "SEC", "precio_cents": 123400, "moneda": "USD"}])
+d = n.datos_cromel({"id": "op-op19", "nombre": "OP19", "fecha": "2026-03-13"})
+ok("13 de marzo de 2026" in d and "Luffy (OP19-001, SEC): 1.234,00 $" in d and "TCGplayer" in d, "datos de la coleccion para la IA")
+ok(n.datos_cromel(None) == "", "sin coleccion no hay datos")
 
 print("TODO OK" if not malos else "%d MAL" % malos)
 sys.exit(1 if malos else 0)

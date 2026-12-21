@@ -236,9 +236,9 @@ def puntua(c: dict, por_juego: dict[str, int]) -> float:
 
 
 # ------------------------------------------------------------------ Claude
-SISTEMA = """Eres redactor de Cromel, una web española de reposiciones y ofertas de cartas coleccionables (TCG) y figuras Funko Pop. Escribes noticias breves, claras y exactas para coleccionistas y jugadores de España.
+SISTEMA = """Eres redactor de Cromel, una web española de reposiciones y ofertas de cartas coleccionables (TCG) y figuras Funko Pop. Escribes noticias claras y exactas para coleccionistas y jugadores de España.
 
-Recibirás el texto de UN artículo de otra web (en inglés u otro idioma). Escribe una noticia NUEVA en español de España, con tus propias palabras.
+Recibirás el texto de UN artículo de otra web (en inglés u otro idioma) y, a veces, DATOS DE CROMEL: la colección del catálogo de Cromel de la que trata, con su fecha de salida y el precio de referencia de sus cartas más caras. Escribe una noticia NUEVA en español de España, con tus propias palabras, que aporte algo que la fuente no tiene: lo que supone para quien colecciona o juega en España.
 
 Reglas estrictas:
 - Usa SOLO datos que aparezcan en el texto de la fuente: fechas, cifras, nombres de sets y productos. No inventes ni deduzcas nada. Si el texto no da un dato, no lo pongas.
@@ -250,7 +250,10 @@ Reglas estrictas:
 - Reescribe de verdad: cambia el orden de las ideas, el enfoque y las expresiones, de modo que no parezca una versión de la fuente. Empieza por lo que más le importe a un coleccionista español (fechas, qué sale, cuándo y dónde).
 - Tono informativo y neutro. Sin primera persona, sin sensacionalismo, sin emojis, sin enlaces, sin llamadas a comprar.
 - Antes de responder, relee el texto y corrige la gramática: concordancias de género y número, tildes y puntuación.
-- titulo: 40-100 caracteres, concreto, sin comillas de clic fácil. resumen: 110-230 caracteres, una o dos frases. cuerpo: 120-380 palabras en 3-5 párrafos cortos separados por línea en blanco; puedes usar un subtítulo con "## " y una lista con "- " solo si ayuda. Formato permitido: párrafos, "## ", "- " y **negrita**.
+- titulo: 40-100 caracteres, concreto, sin comillas de clic fácil. resumen: 110-230 caracteres, una o dos frases. cuerpo: 220-480 palabras en párrafos cortos separados por línea en blanco; puedes usar subtítulos con "## " y listas con "- ". Formato permitido: párrafos, "## ", "- " y **negrita**.
+- El cuerpo termina SIEMPRE con una sección propia de Cromel:
+  - Si recibes DATOS DE CROMEL: "## Qué supone para los coleccionistas" (80-160 palabras). Usa esos datos (fecha de salida, cartas más caras y su precio de referencia, con su moneda y el mercado del que sale) para explicar qué cartas mueven el valor de la colección y qué conviene mirar antes de comprar. Escribe los precios exactamente como vienen en los datos. No inventes precios, tendencias ni predicciones.
+  - Si no los recibes: "## Por qué importa" (50-120 palabras): a quién afecta en España (jugadores, coleccionistas, tiendas) y qué conviene tener en cuenta, sin añadir datos que no estén en la fuente.
 - juego: uno de pokemon, one_piece, lorcana, magic, dragon_ball, riftbound, mercado, funko (mercado = precios, gradeo, ventas, tiendas de cartas; funko = figuras Funko Pop).
 
 - imagen: en INGLÉS, 1-2 frases que describan una foto de estilo editorial que ilustre la noticia sin copiar ninguna foto concreta (por ejemplo, sobres y cartas sobre una mesa, una tienda de cartas, un torneo con jugadores de espaldas, figuras de vinilo en una estantería). Sin marcas, logos, texto, personajes de franquicias ni personas reconocibles.
@@ -314,12 +317,14 @@ def _claude(system: str, user: str) -> str | None:
     return None
 
 
-def pide_a_ia(c: dict, art: dict) -> dict | None:
-    """Pide la noticia reescrita a la IA disponible (Gemini gratis o Claude)."""
+def pide_a_ia(c: dict, art: dict, datos: str = "") -> dict | None:
+    """Pide la noticia a la IA disponible (Gemini gratis o Claude), con los datos de Cromel si los hay."""
     if os.environ.get("CROMEL_IA_FALSO"):           # para probar el flujo sin gastar
         return json.loads(os.environ["CROMEL_IA_FALSO"])
     user = (f"Fuente: {c['fuente']}\nTítulo original: {art['titulo']}\n"
             f"Fecha: {art.get('fecha') or 'sin fecha'}\n\nTexto del artículo:\n{art['texto']}")
+    if datos:
+        user += "\n\nDATOS DE CROMEL:\n" + datos
     txt = _gemini(SISTEMA, user) if os.environ.get("GEMINI_API_KEY") else _claude(SISTEMA, user)
     if not txt:
         return None
@@ -568,6 +573,42 @@ def fotos_coleccion(col: dict) -> list[str]:
     return urls
 
 
+def _precio(cents: int, moneda: str) -> str:
+    entero, dec = divmod(int(cents), 100)
+    return "{:,}".format(entero).replace(",", ".") + ",%02d %s" % (dec, "$" if moneda == "USD" else "€")
+
+
+def _fecha_es(iso: str | None) -> str:
+    meses = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+    try:
+        d = datetime.fromisoformat((iso or "")[:10])
+    except ValueError:
+        return ""
+    return f"{d.day} de {meses[d.month - 1]} de {d.year}"
+
+
+def datos_cromel(col: dict | None) -> str:
+    """Lo que Cromel sabe de la coleccion (fecha y cartas mas caras), en texto para la IA. "" si no hay nada util."""
+    if not col:
+        return ""
+    resp = _sb(f"cartas?select=nombre,local_id,rareza,precio_cents,moneda&coleccion_id=eq.{col['id']}"
+               "&precio_cents=not.is.null&order=precio_cents.desc&limit=5")
+    cartas = resp.json() if resp.status_code == 200 else []
+    if not cartas:
+        return ""
+    moneda = cartas[0].get("moneda") or "EUR"
+    mercado = "Cardmarket, mercado europeo, en euros" if moneda == "EUR" else "TCGplayer, mercado estadounidense, en dólares"
+    lineas = [f"Colección: {col['nombre']}"]
+    if _fecha_es(col.get("fecha")):
+        lineas.append(f"Fecha de salida: {_fecha_es(col.get('fecha'))}")
+    lineas.append(f"Cartas más caras ahora mismo (precio de referencia de {mercado}):")
+    for x in cartas:
+        rareza = f", {x['rareza']}" if x.get("rareza") else ""
+        numero = re.sub(r"-\d{5,}$", "", str(x["local_id"]))      # 'ST37-001-739356' -> 'ST37-001'
+        lineas.append(f"- {x['nombre']} ({numero}{rareza}): {_precio(x['precio_cents'], x.get('moneda') or moneda)}")
+    return "\n".join(lineas)
+
+
 def elige_imagen(c: dict, art: dict, r: dict, slug: str, seco: bool = False) -> str | None:
     """URL de la imagen de cabecera (o, en seco, que imagen se usaria)."""
     # 1. Web oficial de la marca
@@ -627,7 +668,7 @@ def valida(a: dict, fuente: str, fuente_nombre: str = "") -> str | None:
     if not 60 <= len(a["resumen"]) <= 300:
         return "resumen fuera de largo"
     palabras = len(a["cuerpo"].split())
-    if not 110 <= palabras <= 520:
+    if not 200 <= palabras <= 600:
         return f"cuerpo de {palabras} palabras"
     todo = " ".join((a["titulo"], a["resumen"], a["cuerpo"]))
     if re.search(r"https?://|www\.", todo, re.I):
@@ -704,11 +745,19 @@ def main(seco: bool = False) -> int:
             continue
         llamadas += 1
         log("probando:", art["titulo"][:90])
-        r = pide_a_ia(c, art)
+        # La coleccion de la que habla (por el titulo y el principio del texto) y lo que Cromel sabe de ella.
+        juego = c.get("juego") or noticias.juego_de(art["titulo"], None) or ""
+        col = busca_coleccion({"juego": juego, "titulo": art["titulo"] + " " + art["texto"][:400]}, art)
+        datos = datos_cromel(col)
+        if datos:
+            log("  con datos de", col["nombre"])
+        r = pide_a_ia(c, art, datos)
         if not r or not r.get("publicar"):
             log("  descartada:", (r or {}).get("motivo", "sin respuesta"))
             continue
-        malo = valida(r, art["texto"] + " " + art["titulo"], c["fuente"])
+        malo = valida(r, art["texto"] + " " + art["titulo"] + " " + datos, c["fuente"])
+        if not malo and not re.search(r"^## (Qué supone para los coleccionistas|Por qué importa)", r["cuerpo"], re.M):
+            malo = "sin la seccion propia de Cromel"
         if malo:
             log("  rechazada:", malo)
             continue
