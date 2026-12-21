@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import json
+import re
 import os
 import sys
 import time
@@ -134,6 +135,75 @@ def respaldo_ptcg(s: dict) -> int:
     return len(faltan)
 
 
+# Tercer respaldo: TCGplayer (copia publica de tcgcsv.com, la misma que usa
+# cartas_tcgcsv.py para One Piece, Lorcana y Dragon Ball). Tiene las colecciones
+# nuevas antes que TCGdex: Dominio Delta (sin logo) o los Mew R/G/B de 30
+# Aniversario (sin foto en ningun idioma). El grupo se busca por la abreviatura
+# oficial (DLR, 30C) y la fecha; el logo pasa a ser la foto del sobre.
+TCGCSV = "https://tcgcsv.com/tcgplayer/3"
+
+
+def _tcgcsv(ruta: str) -> list[dict]:
+    try:
+        r = S.get(TCGCSV + ruta, timeout=30)
+        return r.json().get("results") or [] if r.status_code == 200 else []
+    except (requests.RequestException, ValueError):
+        return []
+
+
+def grupo_tcgplayer(s: dict, grupos: list[dict]) -> dict | None:
+    abr = ((s.get("abbreviation") or {}).get("official") or "").upper()
+    if not abr:
+        return None
+    cands = [g for g in grupos if (g.get("abbreviation") or "").upper() == abr]
+    fecha = (s.get("releaseDate") or "")[:10]
+    cands = [g for g in cands if (g.get("publishedOn") or "")[:10] == fecha] or cands
+    clasica = s["id"].endswith("-c") or "clásica" in (s.get("name") or "").lower()
+    cands = [g for g in cands if ("classic" in g["name"].lower()) == clasica]
+    cands = [g for g in cands if not re.search(r"promo|energ|trainer kit", g["name"], re.I)] or cands
+    return cands[0] if len(cands) == 1 else None
+
+
+def _num(n: str) -> str:
+    """'065/128' -> '65', 'R/RGB' -> 'R', '001' -> '1'."""
+    n = str(n or "").split("/")[0].strip().upper()
+    return n.lstrip("0") or n
+
+
+def respaldo_tcgplayer(s: dict, grupos: list[dict], rotas: set[str]) -> int:
+    """Logo (foto del sobre) e imagenes que faltan o no cargan, de TCGplayer. Devuelve cuantas cosas arregla."""
+    falta_logo = not s.get("logo")
+    faltan = [c for c in (s.get("cards") or []) if not c.get("image") or c["id"] in rotas]
+    if not falta_logo and not faltan:
+        return 0
+    g = grupo_tcgplayer(s, grupos)
+    if not g:
+        return 0
+    prods = _tcgcsv("/%d/products" % g["groupId"])
+    n = 0
+    if falta_logo:
+        import cartas_tcgcsv
+        s["logo"] = cartas_tcgcsv.portada(prods, [])
+        n += bool(s["logo"])
+    por_num: dict[str, str] = {}
+    for p in prods:
+        num = next((e.get("value") for e in p.get("extendedData") or [] if e.get("name") == "Number"), None)
+        if num and p.get("imageCount") and p.get("imageUrl"):
+            por_num.setdefault(_num(num), p["imageUrl"])
+    for c in faltan:
+        img = por_num.get(_num(c.get("localId")))
+        if img:
+            c["image"] = img
+            n += 1
+    return n
+
+
+def imagen_carga(url: str | None) -> bool:
+    if not url:
+        return False
+    return _existe(url if re.search(r"\.(png|webp|jpe?g)$", url) else url + "/low.webp")
+
+
 def log(*a):
     print("[cartas]", *a, flush=True)
 
@@ -190,8 +260,8 @@ def fila_con_precio(set_id: str, c: dict, ahora: str, imagen: str | None = None)
     trend, avg = p.get("trend"), p.get("avg")
     base = trend if trend is not None else avg
     f = fila_basica(set_id, c, ahora)
-    if not f["imagen"] and imagen:
-        f["imagen"] = imagen        # la de respaldo que ya tenia la lista del set
+    if imagen:
+        f["imagen"] = imagen        # la de la lista del set, ya con los respaldos (otro idioma, TCGplayer...)
     f.update({
         "categoria": c.get("category"), "rareza": c.get("rarity"), "ilustrador": c.get("illustrator"),
         "precio_cents": cents(base), "precio_bajo_cents": cents(p.get("low")),
@@ -222,6 +292,13 @@ def lee_colecciones() -> list[dict]:
                 s["cards"] = en["cards"]
     log("cartas en ingles para %d de %d colecciones vacias en español" % (
         sum(1 for s in vacias if s.get("cards")), len(vacias)))
+    # Un logo en español que TCGdex anuncia pero no existe (Evoluciones Prismaticas,
+    # Tempestad Plateada...) cuenta como que falta.
+    con_logo = [s for s in out if s.get("logo") and "assets.tcgdex.net" in s["logo"]]
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        for s, vale in zip(con_logo, ex.map(lambda s: _existe(s["logo"] + ".png"), con_logo)):
+            if not vale:
+                s["logo"] = None
     # Logos e imagenes que faltan en español: se cogen de otro idioma.
     sin_logo = [s for s in out if not s.get("logo")]
     with cf.ThreadPoolExecutor(max_workers=8) as ex:
@@ -244,6 +321,27 @@ def lee_colecciones() -> list[dict]:
     with cf.ThreadPoolExecutor(max_workers=6) as ex:
         n_ptcg = sum(ex.map(respaldo_ptcg, pendientes))
     log("respaldo pokemontcg.io: %d imagenes; colecciones aun sin logo: %d" % (n_ptcg, sum(1 for s in out if not s.get("logo"))))
+    # TCGplayer: lo que aun falta, y las imagenes que TCGdex anuncia pero no
+    # cargan en las colecciones del ultimo año (las viejas ya estan completas).
+    grupos = _tcgcsv("/groups")
+    if grupos:
+        desde = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 400 * 86400))
+        recientes = [c for s in out if (s.get("releaseDate") or "") >= desde for c in (s.get("cards") or []) if c.get("image")]
+        with cf.ThreadPoolExecutor(max_workers=12) as ex:
+            rotas = {c["id"] for c, vale in zip(recientes, ex.map(lambda c: imagen_carga(c["image"]), recientes)) if not vale}
+        n_tcp = sum(respaldo_tcgplayer(s, grupos, rotas) for s in out)
+    # Subcolecciones sin logo propio (30th-c, ...-tg, ...-gg): el de su coleccion madre.
+    por_id = {s["id"]: s for s in out}
+    for s in out:
+        if not s.get("logo"):
+            for suf in ("-c", "tg", "gg", "sv", "cc"):
+                madre = por_id.get(s["id"][:-len(suf)]) if s["id"].endswith(suf) else None
+                if madre and madre.get("logo"):
+                    s["logo"] = madre["logo"]
+                    break
+    if grupos:
+        log("respaldo TCGplayer: %d imagenes rotas en %d cartas recientes; %d arreglos; colecciones aun sin logo: %d" % (
+            len(rotas), len(recientes), n_tcp, sum(1 for s in out if not s.get("logo"))))
     return out
 
 
