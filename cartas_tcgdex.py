@@ -324,6 +324,9 @@ def lee_colecciones() -> list[dict]:
     # TCGplayer: lo que aun falta, y las imagenes que TCGdex anuncia pero no
     # cargan en las colecciones del ultimo año (las viejas ya estan completas).
     grupos = _tcgcsv("/groups")
+    rotas: set[str] = set()
+    recientes: list[dict] = []
+    n_tcp = 0
     if grupos:
         desde = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 400 * 86400))
         recientes = [c for s in out if (s.get("releaseDate") or "") >= desde for c in (s.get("cards") or []) if c.get("image")]
@@ -339,6 +342,13 @@ def lee_colecciones() -> list[dict]:
                 if madre and madre.get("logo"):
                     s["logo"] = madre["logo"]
                     break
+    # Ultimo respaldo: la primera carta con foto de la coleccion (promos, kits,
+    # McDonald's...). Con extension .png para que la app la pida tal cual.
+    for s in out:
+        if not s.get("logo"):
+            img = next((c["image"] for c in (s.get("cards") or []) if c.get("image") and c["id"] not in rotas), None)
+            if img:
+                s["logo"] = img if re.search(r"\.(png|jpe?g|webp)$", img) else img + "/high.png"
     if grupos:
         log("respaldo TCGplayer: %d imagenes rotas en %d cartas recientes; %d arreglos; colecciones aun sin logo: %d" % (
             len(rotas), len(recientes), n_tcp, sum(1 for s in out if not s.get("logo"))))
