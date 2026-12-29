@@ -320,7 +320,8 @@ def _gemini(system: str, user: str) -> str | None:
     cuerpo = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"parts": [{"text": user}]}],
-        "generationConfig": {"maxOutputTokens": 2200, "temperature": 0.7, "responseMimeType": "application/json"},
+        # 8192: con el razonamiento y 220-480 palabras, 2200 se quedaba corto y el JSON salia cortado.
+        "generationConfig": {"maxOutputTokens": 8192, "temperature": 0.7, "responseMimeType": "application/json"},
     }
     for intento in range(3):
         try:
@@ -335,6 +336,8 @@ def _gemini(system: str, user: str) -> str | None:
             log("Gemini", r.status_code, r.text[:200]); return None
         try:
             cands = r.json().get("candidates", [])
+            if cands and cands[0].get("finishReason") not in (None, "STOP"):
+                log("Gemini termino por", cands[0].get("finishReason"))
             return "".join(p.get("text", "") for p in cands[0]["content"]["parts"]) if cands else None
         except (KeyError, IndexError, ValueError):
             log("Gemini: respuesta rara"); return None
@@ -786,7 +789,11 @@ def _numeros(t: str) -> set[str]:
     return {re.sub(r"[.,]", "", n) for n in re.findall(r"\d[\d.,]*\d|\d", t)}
 
 
-def valida(a: dict, fuente: str, fuente_nombre: str = "") -> str | None:
+# Fuentes que se llaman como el juego (las webs oficiales): nombrarlas es nombrar el juego.
+NOMBRE_DE_JUEGO = re.compile(r"magic|pokemon|one piece|lorcana|dragon ball|riftbound|funko", re.I)
+
+
+def valida(a: dict, fuente: str, fuente_nombre: str = "", oficial: bool = False) -> str | None:
     """None si vale; si no, el motivo de rechazo."""
     for k in ("titulo", "resumen", "cuerpo", "juego"):
         if not isinstance(a.get(k), str) or not a[k].strip():
@@ -803,15 +810,22 @@ def valida(a: dict, fuente: str, fuente_nombre: str = "") -> str | None:
     todo = " ".join((a["titulo"], a["resumen"], a["cuerpo"]))
     if re.search(r"https?://|www\.", todo, re.I):
         return "lleva enlaces"
-    if fuente_nombre and _norm(fuente_nombre) in _norm(todo):
+    # No se cita al medio del que salen los datos. Las webs oficiales se llaman como el
+    # juego ("Magic: The Gathering", "Riftbound"): ahi no se mira, o no pasaria ninguna
+    # (asi se quedaron sin publicar todas las noticias del 21 al 29/12/2026).
+    if fuente_nombre and not oficial and not NOMBRE_DE_JUEGO.search(_norm(fuente_nombre)) and _norm(fuente_nombre) in _norm(todo):
         return "nombra la fuente"
     if re.search(r"\b(segun|de acuerdo con|according to|publicado por)\b", _norm(a["cuerpo"])):
         return "cita una fuente"
     if re.search(r"[\U0001F300-\U0001FAFF☀-➿]", todo):
         return "lleva emojis"
-    if len(re.findall(r"\b(el|la|de|que|en|los|las|un|una|con|por)\b", _norm(todo))) < 12:
+    es = len(re.findall(r"\b(el|la|de|que|en|los|las|un|una|con|por)\b", _norm(todo)))
+    if es < 12:
         return "no parece español"
-    if len(re.findall(r"\b(the|and|of|to|with|will|from|this|their)\b", _norm(todo))) > 6:
+    # Los nombres de producto llevan ingles ("Magic: The Gathering", "Star Trek"):
+    # se mira la proporcion, no el numero suelto.
+    en = len(re.findall(r"\b(the|and|of|to|with|will|from|this|their)\b", _norm(todo)))
+    if en > 6 and en * 4 > es:
         return "demasiado inglés"
     # Cada cifra debe salir de la fuente (los numeros de 1 cifra, "dos", etc. se perdonan).
     fuente_n = _numeros(fuente)
@@ -840,6 +854,14 @@ def slug_de(titulo: str, existentes: set[str]) -> str:
 
 
 # ------------------------------------------------------------------ principal
+def aviso_github(lineas: list[str]) -> None:
+    """Resumen de la ejecucion como anotacion de GitHub Actions: se ve en la
+    pagina de la ejecucion y se puede leer por la API sin permisos de administrador."""
+    if os.environ.get("GITHUB_ACTIONS") and lineas:
+        texto = "%0A".join(l.replace("%", "%25").replace("\r", "").replace("\n", " ") for l in lineas)
+        print("::notice title=Noticias IA::" + texto[:3000], flush=True)
+
+
 def main(seco: bool = False) -> int:
     ahora = datetime.now(timezone.utc)
     config = json.load(open(os.path.join(os.path.dirname(__file__), "config.json"), encoding="utf-8"))
@@ -863,6 +885,7 @@ def main(seco: bool = False) -> int:
     log(f"{len(cands)} candidatas nuevas, {len(pun)} validas")
 
     llamadas = 0
+    diario: list[str] = [f"{len(cands)} candidatas, {len(pun)} validas"]
     for _, c in pun:
         if llamadas >= MAX_INTENTOS:
             break
@@ -884,12 +907,14 @@ def main(seco: bool = False) -> int:
         r = pide_a_ia(c, art, datos)
         if not r or not r.get("publicar"):
             log("  descartada:", (r or {}).get("motivo", "sin respuesta"))
+            diario.append(f"{art['titulo'][:60]} -> descartada: {str((r or {}).get('motivo', 'sin respuesta'))[:80]}")
             continue
-        malo = valida(r, art["texto"] + " " + art["titulo"] + " " + datos, c["fuente"])
+        malo = valida(r, art["texto"] + " " + art["titulo"] + " " + datos, c["fuente"], es_oficial(c["url"]))
         if not malo and not re.search(r"^## (Qué supone para los coleccionistas|Por qué importa)", r["cuerpo"], re.M):
             malo = "sin la seccion propia de Cromel"
         if malo:
             log("  rechazada:", malo)
+            diario.append(f"{art['titulo'][:60]} -> rechazada: {malo}")
             continue
         slug = slug_de(r["titulo"], slugs)
         # imagen_credito guarda el nombre de la web de la que salen los datos ("Informacion de: ...").
@@ -908,9 +933,12 @@ def main(seco: bool = False) -> int:
             resp = _sb("noticias", method="POST", json=fila, headers={"Prefer": "return=minimal"})
         if resp.status_code in (200, 201, 204):
             log("PUBLICADA:", fila["slug"])
+            aviso_github(diario + [f"PUBLICADA: {fila['slug']}"])
             return 0
         log("  Supabase", resp.status_code, resp.text[:160])
+        diario.append(f"{art['titulo'][:60]} -> Supabase {resp.status_code}")
     log("ninguna candidata valida en esta ejecucion")
+    aviso_github(diario + ["ninguna publicada"])
     return 0
 
 

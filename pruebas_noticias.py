@@ -153,5 +153,20 @@ ok(n.datos_cromel(None) == "", "sin coleccion no hay datos")
 ok(n.fecha_de_url("https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026").day == 14
    and n.fecha_de_url("https://x.com/news/2026/12/04/abc").month == 12 and n.fecha_de_url("https://x.com/a") is None, "fecha sacada de la URL")
 
+# --- 29/12/2026: las fuentes oficiales se llaman como el juego; nombrar el juego no es nombrar la fuente
+magia = {"titulo": "Magic: The Gathering presenta su colección de Star Trek para Commander",
+         "resumen": "Wizards of the Coast detalla los mazos de Commander de la colaboración entre Magic: The Gathering y Star Trek.",
+         "juego": "magic",
+         "cuerpo": ("La colección de Magic: The Gathering dedicada a Star Trek llega con cuatro mazos de Commander preparados para jugar en mesa. "
+                    "Cada mazo trae cartas nuevas de la serie y reimpresiones que encajan con el estilo de los capitanes más conocidos. ") * 8
+                   + "\n\n## Por qué importa\n\nPara quien juega a Magic: The Gathering en España, los mazos de Commander son la forma más sencilla de empezar "
+                   "con una colección cerrada y sin tener que buscar cartas sueltas por las tiendas."}
+fuente_magia = "Magic: The Gathering Star Trek Commander decks four preconstructed decks new cards reprints captains"
+ok(n.valida(magia, fuente_magia, "Magic: The Gathering", True) is None, "una noticia de la web oficial de Magic puede nombrar Magic: The Gathering")
+ok(n.valida(magia, fuente_magia, "Magic: The Gathering", False) is None, "un nombre de fuente que es el del juego no cuenta como citar la fuente")
+ok(n.valida({**magia, "cuerpo": magia["cuerpo"] + " Lo cuenta MTG Rocks."}, fuente_magia, "MTG Rocks") == "nombra la fuente", "sigue sin poder nombrar a un medio")
+ingles = {**magia, "cuerpo": "The new set will arrive with the best cards of the year and their decks from this summer. " * 20 + "\n\n## Por qué importa\n\nNada."}
+ok(n.valida(ingles, fuente_magia, "Magic: The Gathering", True) in ("demasiado inglés", "no parece español"), "un texto en inglés sigue sin pasar")
+
 print("TODO OK" if not malos else "%d MAL" % malos)
 sys.exit(1 if malos else 0)
