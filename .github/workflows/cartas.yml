@@ -15,6 +15,10 @@ on:
         description: 'Prueba: lee TCGdex y resume, sin escribir'
         type: boolean
         default: false
+      solo_huellas:
+        description: 'Solo las huellas de imagen del escaner (sin tocar precios)'
+        type: boolean
+        default: false
 
 concurrency:
   group: cartas-tcgdex
@@ -24,6 +28,7 @@ jobs:
   cartas:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    if: inputs.solo_huellas != true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: cartas
-    if: always()
+    if: always() && inputs.solo_huellas != true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -72,3 +77,24 @@ jobs:
           ARGS=""
           if [ "${{ inputs.seco }}" = "true" ]; then ARGS="--seco"; fi
           python cartas_tcgcsv.py $ARGS
+
+  # Huellas de imagen de las cartas nuevas (o con imagen nueva) para el escaner
+  # de la app: asi el movil no baja las imagenes de las candidatas al escanear.
+  # La primera vez son ~45.000 y se reparten en varias noches. Ver huellas_cartas.py.
+  huellas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: [cartas, otros-juegos]
+    if: always() && inputs.seco != true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Calcular huellas de imagen
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python huellas_cartas.py --minutos 30
