@@ -98,6 +98,11 @@ def guarda(ruta: str, datos: dict, legible: bool = False):
     os.replace(tmp, ruta)
 
 
+# Etiqueta de Amazon Afiliados de Cromel (30/12/2026). Va en el codigo y no solo en
+# config.json porque cada job guarda su config al terminar (push -f a la rama estado)
+# y un cambio hecho a mano en esa rama se pisaria. Con /afiliado se puede poner otra.
+AFILIADO_AMAZON = "cromeltcg-21"
+
 CONFIG_DEFECTO = {
     "palabras": ["pokemon"],
     "excluir": [],
@@ -265,9 +270,10 @@ def bloque(tipo: str, p, anterior, config: dict, publico: bool,
         cab = "⭐ " + cab
 
     tienda = tiendas.NOMBRES.get(p.tienda, p.tienda)
-    # Con afiliado de Amazon, el acuerdo no deja publicar sus precios; sin
-    # afiliado (denegado el 24/10/2026) si. "amazon_precio_publico" en config.json.
-    if publico and p.tienda == "amazon" and not config.get("amazon_precio_publico"):
+    # Con afiliado de Amazon, el acuerdo no deja publicar sus precios (solo los de
+    # su API); sin afiliado si. "amazon_precio_publico" solo cuenta sin etiqueta.
+    if publico and p.tienda == "amazon" and (config.get("amazon_afiliado")
+                                            or not config.get("amazon_precio_publico")):
         precio = "precio en Amazon"
     elif tipo == "precio" and anterior and anterior[0] and p.precio:
         pct = (anterior[0] - p.precio) / anterior[0] * 100
@@ -760,6 +766,8 @@ def main() -> int:
         else os.path.join(AQUI, args.estado)
 
     config = carga(CONFIG, CONFIG_DEFECTO)
+    if not config.get("amazon_afiliado"):
+        config["amazon_afiliado"] = AFILIADO_AMAZON
     estado = carga(fichero_estado, ESTADO_DEFECTO)
 
     if args.solo:
