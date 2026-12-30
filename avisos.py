@@ -198,7 +198,7 @@ AYUDA = """<b>Radar Pokemon</b>
 /prueba - manda un aviso de prueba
 /ayuda - esto
 
-<b>App Cromel</b> (solo con Supabase conectado)
+<b>App CromelTCG</b> (solo con Supabase conectado)
 /moderar - reportes pendientes de la app, numerados
 /ocultar 2 - ocultar el chollo o comentario del reporte 2
 /mostrar 2 - volver a ensenar ese chollo

@@ -14,10 +14,10 @@ precios son de ejemplo y cada diapositiva lo dice. Las de lanzamientos caducan
 from __future__ import annotations
 
 SERIES = [
-    {"id": "vista", "etiqueta": "🃏 Qué es Cromel", "tags": "pokemon",
+    {"id": "vista", "etiqueta": "🃏 Qué es CromelTCG", "tags": "pokemon",
      "ganchos": ["Deja de mirar <em>10 tiendas</em> cada mañana",
                  "Todas las tiendas de cartas en <em>una sola app</em>",
-                 "Lo que hace Cromel <em>en 5 pantallas</em>"],
+                 "Lo que hace CromelTCG <em>en 5 pantallas</em>"],
      "sub": "Gratis y sin descargas. Desliza para verla.",
      "portada": ["mi-coleccion-cartas", "inicio", "pregradeo"],
      "pasos": [("inicio", "Ofertas y reposiciones juntas", "Un radar revisa las tiendas de España cada pocos minutos."),
@@ -26,7 +26,7 @@ SERIES = [
                ("mi-coleccion", "Tu colección, con su valor", "Marca lo que tienes y mira cuánto vale."),
                ("pregradeo", "Pregradeo con IA", "Una estimación de la nota antes de pagar el gradeo.")],
      "cierre": "Toda la caza de cartas, <em>en un sitio</em>", "pide": "Envíaselo a quien aún mira tienda por tienda",
-     "texto": "Cromel junta ofertas, reposiciones y bajadas de precio de las tiendas TCG de España, "
+     "texto": "CromelTCG junta ofertas, reposiciones y bajadas de precio de las tiendas TCG de España, "
               "y te avisa de lo que buscas. También tiene el precio de cada carta Pokémon, tu colección y pregradeo con IA."},
     {"id": "alertas", "etiqueta": "🔔 Alertas", "tags": "pokemon",
      "ganchos": ["Cómo enterarte de una reposición <em>antes de que vuele</em>",
@@ -51,7 +51,7 @@ SERIES = [
                ("mi-coleccion", "3. Mira cuánto vale", "Con un gráfico de cómo cambia el valor."),
                ("mi-coleccion-cartas", "Tus cartas, a la vista", "Ordénalas por valor, colección o nombre.")],
      "cierre": "Tu colección, <em>siempre al día</em>", "pide": "Envíaselo a tu compañero de sobres",
-     "texto": "Marca las cartas que tienes y las que buscas. Cromel calcula el valor de tu colección "
+     "texto": "Marca las cartas que tienes y las que buscas. CromelTCG calcula el valor de tu colección "
               "con precios de mercado y te enseña cómo cambia."},
     {"id": "pregradeo", "etiqueta": "✨ Pregradeo con IA", "tags": "psa",
      "ganchos": ["Antes de pagar un gradeo, <em>haz esto</em>",
@@ -75,7 +75,7 @@ SERIES = [
                ("carta", "2. Mira su precio", "El precio de tendencia de Cardmarket."),
                ("carta-grafico", "3. Mira cómo ha cambiado", "Con el gráfico del último mes.")],
      "cierre": "Que no te la <em>malvendan</em>", "pide": "Guárdalo para cuando vayas a vender",
-     "texto": "En Cromel están las colecciones Pokémon con el precio de cada carta y su evolución en el último mes. "
+     "texto": "En CromelTCG están las colecciones Pokémon con el precio de cada carta y su evolución en el último mes. "
               "También puedes pedir un aviso si baja del precio que digas."},
     {"id": "lanzamientos", "etiqueta": "📅 Lanzamientos", "tags": "varios",
      "ganchos": ["¿Cuándo sale <em>la próxima colección</em>?",
@@ -87,7 +87,7 @@ SERIES = [
                ("lanzamiento", "Cada colección, a fondo", "Fecha, cartas estrella, productos y aviso de stock."),
                ("alerta", "Aviso cuando haya stock", "Activa la alerta y no tienes que estar pendiente.")],
      "cierre": "Apunta las fechas <em>y a cazar</em>", "pide": "Envíaselo a quien te acompaña a las reservas",
-     "texto": "El calendario de Cromel reúne los próximos lanzamientos TCG en España, con productos y precios orientativos. "
+     "texto": "El calendario de CromelTCG reúne los próximos lanzamientos TCG en España, con productos y precios orientativos. "
               "Y puedes activar un aviso para cuando haya stock."},
 ]
 

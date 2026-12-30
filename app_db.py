@@ -307,7 +307,7 @@ def _push(sub: dict, datos: dict) -> bool:
 # ---------------------------------------------------------------- 3. moderar
 
 AYUDA_MODERACION = """
-<b>App Cromel</b> (solo si hay Supabase)
+<b>App CromelTCG</b> (solo si hay Supabase)
 /moderar - reportes pendientes de la app, numerados
 /ocultar 2 - ocultar el chollo del reporte 2 (no vuelve aunque se reponga)
 /mostrar 2 - volver a enseñarlo
@@ -474,7 +474,7 @@ def envia_pendientes() -> int:
         titulo, texto_tg = _texto(n)
         enlace = _enlace(n)
         if n.get("telegram_id"):
-            boton = ("Ver en Cromel", enlace) if enlace else None
+            boton = ("Ver en CromelTCG", enlace) if enlace else None
             avisos.enviar(texto_tg, boton=boton, destino=str(n["telegram_id"]))
             time.sleep(0.05)  # ~20/s, por debajo del limite global de Telegram (30/s)
         if VAPID_PRIVADA:

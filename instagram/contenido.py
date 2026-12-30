@@ -365,7 +365,7 @@ def util() -> dict:
               + [{"tipo": "saber_fin", "titulo": t["resumen"], "pide": t["pide"]}])
     caption = (t["gancho"] + "\n\n" + "\n".join("%d. %s" % (i + 1, a) for i, (a, _) in enumerate(t["puntos"]))
                + "\n\n" + t["pide"] + "."
-               + "\n\nSomos Cromel: te avisamos de ofertas y reposiciones TCG en España. Enlace en la bio."
+               + "\n\nSomos CromelTCG: te avisamos de ofertas y reposiciones TCG en España. Enlace en la bio."
                + "\n\n" + _hashtags(t["tags"]))
     return {"tipo": "saber", "diapositivas": diapos, "caption": caption, "usados": ["saber:" + t["id"]]}
 

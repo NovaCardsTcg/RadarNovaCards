@@ -103,7 +103,7 @@ def frase(d: dict) -> str:
     if t == "cta":
         return "Todos los chollos, al momento, en cromeltcg punto com."
     partes = [_sin_html(str(d.get(k) or "")) for k in ("titulo", "sub", "texto")]
-    return ". ".join(p for p in partes if p) or "Cromel TCG."
+    return ". ".join(p for p in partes if p) or "CromelTCG."
 
 
 def _limpia_voz(s: str) -> str:
