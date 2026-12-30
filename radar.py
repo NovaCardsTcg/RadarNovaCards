@@ -270,10 +270,9 @@ def bloque(tipo: str, p, anterior, config: dict, publico: bool,
         cab = "⭐ " + cab
 
     tienda = tiendas.NOMBRES.get(p.tienda, p.tienda)
-    # Con afiliado de Amazon, el acuerdo no deja publicar sus precios (solo los de
-    # su API); sin afiliado si. "amazon_precio_publico" solo cuenta sin etiqueta.
-    if publico and p.tienda == "amazon" and (config.get("amazon_afiliado")
-                                            or not config.get("amazon_precio_publico")):
+    # El precio de Amazon se publica (decision del 30/12/2026, tambien con la
+    # etiqueta de afiliado). Para ocultarlo: "amazon_precio_publico" a false.
+    if publico and p.tienda == "amazon" and not config.get("amazon_precio_publico"):
         precio = "precio en Amazon"
     elif tipo == "precio" and anterior and anterior[0] and p.precio:
         pct = (anterior[0] - p.precio) / anterior[0] * 100
