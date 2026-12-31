@@ -213,6 +213,67 @@ r = avisos._ejecuta("/amazon", cfg2, est2)
 ok("Tu lista de Amazon" in r, "/amazon ensena la lista")
 ok("/amazon" in avisos.AYUDA, "la ayuda lo explica")
 
+print("barrido: paginas y busquedas enteras")
+
+
+def pagina(asins):
+    return "<html><title>Amazon.es : x</title>%s%s</html>" % ("".join(TARJETA % a for a in asins), RELLENO)
+
+
+LLENA = ["B0LLENA%03d" % i for i in range(48)]
+RESPUESTAS = {
+    ("llena", 1): pagina(LLENA),
+    ("llena", 2): pagina(["B0LLENA900"] * 1 + LLENA[:0]),     # ultima pagina, 1 tarjeta
+    ("corta", 1): pagina(["B0CORTA001", "B0CORTA002"]),
+    ("muro", 1): PAGINAS["B0AAAAAAA4"],
+}
+pedidas = []
+
+
+def get_falso(s, url, **kw):
+    q = url.split("k=")[1].split("&")[0]
+    pag = int(url.split("page=")[1].split("&")[0])
+    pedidas.append((q, pag))
+    return Resp(RESPUESTAS[(q, pag)])
+
+
+T._sesion = lambda portada=None: object()
+T._get = get_falso
+T.time.sleep = lambda x: None
+prods = T.amazon(["llena", "corta", "muro"], paginas=2, vendedores=["amazon.es"])
+T._sesion, T._get, T.time.sleep = _sesion, _get, _dormir
+ok(pedidas == [("llena", 1), ("llena", 2), ("corta", 1), ("muro", 1)],
+   "segunda pagina solo si la primera viene llena; tras un muro, a la siguiente busqueda")
+ok({"B0CORTA001", "B0CORTA002", "B0LLENA900"} <= T.COMPLETAS_AMAZON, "busquedas enteras anotadas")
+ok(len(prods) == 51, "todas las tarjetas leidas")
+
+print("agotado por desaparecer")
+cfg3 = radar.carga("no-existe.json", radar.CONFIG_DEFECTO)
+est3 = {"productos": {"amazon:B0VIEJO001": [39.99, True],     # de antes de estrenar esto
+                      "amazon:B0ENTERA01": [19.99, True],
+                      "amazon:B0TRUNCA01": [9.99, True]},
+        "sembrado": {"amazon": True}, "candidatos": {}}
+radar.marca_agotados_amazon({"B0ENTERA01", "B0TRUNCA01"}, {"B0ENTERA01"}, cfg3, est3)
+# A partir de ahora: B0TRUNCA01 solo sale en busquedas cortadas y entra despues.
+est3["productos"]["amazon:B0TRUNCA02"] = [5.0, True]
+lim = cfg3["amazon_ausencias_agotado"]
+for i in range(lim - 1):
+    radar.marca_agotados_amazon(set(), set(), cfg3, est3)
+ok(est3["productos"]["amazon:B0ENTERA01"][1] is True, "aun no: le falta una pasada")
+radar.marca_agotados_amazon(set(), set(), cfg3, est3)
+ok(est3["productos"]["amazon:B0ENTERA01"][1] is False, "%d pasadas sin salir: agotado" % lim)
+ok(est3["productos"]["amazon:B0VIEJO001"][1] is False, "lo que ya habia en memoria entra una vez")
+ok(est3["productos"]["amazon:B0TRUNCA02"][1] is True,
+   "lo visto solo en busquedas cortadas no se da por agotado")
+sucesos = radar.compara("amazon", [P("B0ENTERA01", 19.99)], cfg3, est3, False)
+ok([x[0] for x in sucesos] == ["stock"], "cuando vuelve a salir: aviso de reposicion")
+est3["productos"]["amazon:B0ENTERA01"] = [19.99, True]
+for i in range(lim - 1):
+    radar.marca_agotados_amazon(set(), set(), cfg3, est3)
+radar.marca_agotados_amazon({"B0ENTERA01"}, set(), cfg3, est3)
+ok(est3["productos"]["amazon:B0ENTERA01"][1] is True and "B0ENTERA01" not in est3["amazon_ausencias"],
+   "si vuelve a salir antes, se pone a cero")
+
 print()
 if fallos:
     print("%d MAL" % fallos)

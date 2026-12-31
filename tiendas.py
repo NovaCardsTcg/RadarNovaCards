@@ -339,6 +339,18 @@ def enlace_afiliado(url: str, etiqueta: str) -> str:
 # ASIN que Amazon ofrece "por invitacion" en la ultima pasada (para el diagnostico).
 INVITACION_AMAZON: set[str] = set()
 
+# Una pagina con menos tarjetas que esto es la ultima de los resultados: Amazon
+# llena las paginas con 48. Pedir la siguiente era tirar la peticion (en
+# produccion, 4 de cada 7 segundas paginas volvian vacias).
+PAGINA_LLENA_AMAZON = 40
+
+# ASIN vistos en la ultima pasada en busquedas que Amazon ha devuelto ENTERAS
+# (se llego a una pagina que no estaba llena, sin muros por medio). Con el
+# filtro de vendedor, Amazon no ensena lo que no tiene en stock: si un producto
+# que salia en una busqueda entera deja de salir, se ha agotado. Lo usa el
+# orquestador para darlo por agotado y poder avisar cuando vuelva.
+COMPLETAS_AMAZON: set[str] = set()
+
 
 def _producto_de_tarjeta(c, afiliado: str = "") -> Producto | None:
     """Un producto a partir de una tarjeta del buscador de Amazon (o None).
@@ -396,8 +408,11 @@ def amazon(palabras: list[str], paginas: int = 2,
         ids = [VENDEDORES_AMAZON.get(v, v) for v in vendedores]
         filtro = "&rh=" + quote_plus("p_6:" + "|".join(ids))
     DIAG_AMAZON.clear()
+    COMPLETAS_AMAZON.clear()
     consultas = [(p, paginas) for p in palabras] + [(q, 1) for q in dirigidas]
     for palabra, n_pags in consultas:
+        de_esta: set[str] = set()
+        entera = False
         for pag in range(1, n_pags + 1):
             # s=date-desc-rank es el orden "novedades": lo recien listado sale arriba.
             url = ("https://www.amazon.es/s?k=%s&s=date-desc-rank&page=%d%s"
@@ -412,7 +427,7 @@ def amazon(palabras: list[str], paginas: int = 2,
                 DIAG_AMAZON.append({"q": palabra, "pag": pag, "kb": 0, "tarjetas": 0,
                                     "muro": str(e).rsplit("->", 1)[-1].strip()[:40]})
                 time.sleep(random.uniform(3.0, 6.0))
-                continue
+                break
             # Amazon casi nunca responde 403: cuando no le gustas devuelve un 200
             # con una pagina de interstitial. Por eso hay que mirar el contenido.
             marca = _marcador(r.text)
@@ -420,7 +435,7 @@ def amazon(palabras: list[str], paginas: int = 2,
                 DIAG_AMAZON.append({"q": palabra, "pag": pag, "kb": len(r.text) // 1024,
                                     "tarjetas": 0, "muro": marca})
                 time.sleep(random.uniform(3.0, 6.0))
-                continue
+                break
             pista = "200 pero sin tarjetas, %d KB" % (len(r.text) // 1024)
             sopa = BeautifulSoup(r.text, "lxml")
             tarjetas = sopa.select('div[data-component-type="s-search-result"]')
@@ -437,7 +452,13 @@ def amazon(palabras: list[str], paginas: int = 2,
                 p = _producto_de_tarjeta(c, afiliado)
                 if p:
                     out[p.pid] = p
+                    de_esta.add(p.pid)
             time.sleep(random.uniform(1.0, 2.5))
+            if len(tarjetas) < PAGINA_LLENA_AMAZON:
+                entera = True
+                break
+        if entera:
+            COMPLETAS_AMAZON.update(de_esta)
     if not out:
         raise TiendaCaida("Amazon sin tarjetas para ninguna palabra (%s)" % pista)
     return list(out.values())

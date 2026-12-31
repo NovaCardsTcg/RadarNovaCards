@@ -68,6 +68,7 @@ jobs:
                     "agrupar_desde", "sin_exigir_palabra",
                     "amazon_afiliado", "amazon_precio_publico", "noticias_feeds",
                     "amazon_paginas", "amazon_mios_cada_min", "amazon_mios_pasada",
+                    "amazon_ausencias_agotado",
                     "noticias_cada_h"):
               if k in m:
                   e[k] = m[k]

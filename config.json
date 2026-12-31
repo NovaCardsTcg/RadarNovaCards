@@ -1,6 +1,7 @@
 {
   "agrupar_desde": 3,
   "amazon_afiliado": "",
+  "amazon_ausencias_agotado": 12,
   "amazon_busquedas": [
     "pokemon caja entrenador elite",
     "pokemon lata jcc",
@@ -19,10 +20,10 @@
     "dragon ball super card game",
     "magic the gathering commander"
   ],
-  "amazon_busquedas_pasada": 4,
+  "amazon_busquedas_pasada": 5,
   "amazon_mios_cada_min": 6,
   "amazon_mios_pasada": 3,
-  "amazon_paginas": 1,
+  "amazon_paginas": 2,
   "amazon_precio_publico": true,
   "amazon_vendedores": [
     "amazon.es"

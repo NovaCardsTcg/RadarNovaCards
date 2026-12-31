@@ -121,10 +121,12 @@ CONFIG_DEFECTO = {
     "rodaje_pasadas": 12,
     "amazon_vendedores": ["amazon.es"],
     "amazon_afiliado": "",
-    # Paginas por palabra en el barrido general de Amazon. Eran 2, pero la
-    # segunda casi nunca trae nada que no traiga la primera (ordenado por
-    # novedad) y esas peticiones son las que paga la lista de abajo.
-    "amazon_paginas": 1,
+    # Paginas por palabra en el barrido general de Amazon. La segunda solo se
+    # pide si la primera viene llena (tiendas.PAGINA_LLENA_AMAZON).
+    "amazon_paginas": 2,
+    # Pasadas buenas seguidas sin ver un producto de Amazon para darlo por
+    # agotado (ver marca_agotados_amazon). 12 pasadas de 15 min son 3 horas.
+    "amazon_ausencias_agotado": 12,
     # Mi lista de Amazon (amazon_mios.py): ASIN que el dueno quiere comprar en
     # cuanto haya stock. Se gestiona con /amazon; no se toca a mano.
     "amazon_mios": [],
@@ -373,6 +375,54 @@ def url_para(p, publico: bool) -> str:
     if not publico and p.tienda == "amazon":
         return amazon_mios.sin_etiqueta(p.url)
     return p.url
+
+
+def marca_agotados_amazon(vistos: set, completas: set, config: dict, estado: dict) -> int:
+    """Da por agotado lo de Amazon que ha dejado de salir en el buscador.
+
+    Con el filtro "vendido por Amazon.es", Amazon no ensena lo agotado: el
+    producto desaparece de los resultados en vez de salir como "no disponible".
+    El radar se quedaba con su ultimo estado (con stock) y, cuando volvia, no
+    veia ningun cambio: la ultima reposicion de Amazon detectada fue el
+    18/11/2026, y el 31/12 habia 66 productos "con stock" sin verse en mas de un
+    dia (la lata Mega-Zeraora, las colecciones Mew y Mewtwo del 30 aniversario).
+
+    Solo se aplica a lo que alguna vez salio en una busqueda que Amazon devolvio
+    entera (tiendas.COMPLETAS_AMAZON): de "pokemon" se leen dos paginas de cientos
+    de resultados, y que algo no salga ahi no dice nada. Lo que ya habia en la
+    memoria al estrenar esto entra tambien, una sola vez. Y solo cuentan las
+    pasadas sin muros: si Amazon bloquea una hora, no se agota todo de golpe para
+    reponerse todo de golpe al volver.
+    """
+    elegibles = estado.setdefault("amazon_completas", {})
+    t = time.time()
+    for asin in completas:
+        elegibles[asin] = t
+    if not estado.get("amazon_ausencias_desde"):
+        estado["amazon_ausencias_desde"] = ahora()
+        for clave, v in estado.get("productos", {}).items():
+            if clave.startswith("amazon:") and v[1]:
+                elegibles.setdefault(clave.split(":", 1)[1], t)
+    ausencias = estado.setdefault("amazon_ausencias", {})
+    limite = max(4, int(config.get("amazon_ausencias_agotado", 12)))
+    agotados = 0
+    for clave, v in estado.get("productos", {}).items():
+        if not clave.startswith("amazon:"):
+            continue
+        asin = clave.split(":", 1)[1]
+        if asin in vistos or not v[1] or asin not in elegibles:
+            ausencias.pop(asin, None)
+            continue
+        ausencias[asin] = ausencias.get(asin, 0) + 1
+        if ausencias[asin] >= limite:
+            v[1] = False            # sin aviso: el aviso es cuando vuelva
+            ausencias.pop(asin, None)
+            agotados += 1
+    for asin in [a for a in elegibles if "amazon:" + a not in estado.get("productos", {})]:
+        elegibles.pop(asin, None)
+    estado["diag_amazon_ausencias"] = {"cuando": ahora(), "elegibles": len(elegibles),
+                                       "sin_verse": len(ausencias), "agotados_ahora": agotados}
+    return agotados
 
 
 def formatea(tipo: str, p, anterior=None, config=None) -> tuple[str, tuple[str, str]]:
@@ -875,6 +925,7 @@ def main() -> int:
             # paginas mas y salta el muro; sus otros juegos van en amazon_busquedas.
             palabras = config["palabras"] if tienda == "amazon" else app_db.palabras_busqueda(config)
             productos = fn(palabras, **extra)
+            vistos_con_stock = {p.pid for p in productos if p.disponible}
             if tienda == "amazon":
                 # Si un producto de la lista del dueno sale con stock en el
                 # barrido, cuenta como lectura y no cuesta ninguna peticion mas.
@@ -924,6 +975,25 @@ def main() -> int:
 
         primera = not estado["sembrado"].get(tienda) or resembrar
         sucesos = compara(tienda, productos, config, estado, en_rodaje)
+
+        if tienda == "amazon" and not primera:
+            sano = (not any(d.get("muro") for d in tiendas.DIAG_AMAZON)
+                    and any(d.get("tarjetas") for d in tiendas.DIAG_AMAZON))
+            if sano:
+                n = marca_agotados_amazon(vistos_con_stock, tiendas.COMPLETAS_AMAZON,
+                                          config, estado)
+                if n:
+                    print("[amazon] %d productos dados por agotados (ya no salen)" % n)
+            # Avalancha de reposiciones: casi seguro un artefacto (una busqueda
+            # que se vuelve a anadir, Amazon que cambia la maquetacion), no doce
+            # productos repuestos a la vez. Se anota sin avisar y se dice.
+            vueltas = [x for x in sucesos if x[0] == "stock"]
+            if len(vueltas) > config.get("max_reposiciones_amazon", 12):
+                sucesos = [x for x in sucesos if x[0] != "stock"]
+                avisos_sistema.append(
+                    "<b>Amazon</b>: %d productos han vuelto a salir con stock de golpe. "
+                    "Parece un cambio del buscador, no una reposicion: los anoto sin avisar."
+                    % len(vueltas))
 
         # Avalancha de "nuevos" en una tienda ya sembrada: casi seguro un cambio
         # de filtros o de palabras, no veinte lanzamientos el mismo minuto.
