@@ -191,7 +191,11 @@ AYUDA = """<b>Radar Pokemon</b>
 /afiliado tuetiqueta-21 - tu codigo de Amazon Afiliados
 /reporte - resumen de lo que ha pasado
 /reportes 24 - mandarmelo solo cada 24 h (off para quitarlo)
-/vigilar &lt;url&gt; - vigilar el stock de un producto concreto
+/amazon - tu lista de Amazon: aviso urgente en cuanto haya stock
+/amazon &lt;enlace&gt; - apuntar un producto (vale el de Compartir de la app)
+/amazon quita 2 - quitar el 2 de la lista
+/amazon tcg no - el stock de Amazon TCG, como aviso normal (tcg si: urgente)
+/vigilar &lt;url&gt; - vigilar el stock de un producto concreto (Amazon va a /amazon)
 /dejar &lt;url&gt; - dejar de vigilarlo
 /pausa - dejar de avisar (sigue tomando nota)
 /reanudar - volver a avisar
@@ -336,6 +340,16 @@ def _ejecuta(texto: str, config: dict, estado: dict) -> str:
         config["amazon_vendedores"] = opciones[arg.lower()]
         return "En Amazon vigilo: <b>%s</b>" % (
             ", ".join(config["amazon_vendedores"]) or "todos los vendedores")
+
+    if cmd == "amazon":
+        import amazon_mios          # aqui y no arriba: amazon_mios importa avisos
+        return amazon_mios.comando(arg, config, estado)
+
+    if cmd in ("vigilar", "dejar") and any(h in arg.lower() for h in ("amazon.", "amzn.", "a.co/")):
+        # La ficha de Amazon no se puede leer (muro antiautomatizacion): los
+        # productos de Amazon van a la lista de /amazon, que pregunta al buscador.
+        import amazon_mios
+        return amazon_mios.comando(("quita " + arg) if cmd == "dejar" else arg, config, estado)
 
     if cmd in ("vigilar", "dejar"):
         producto = tiendas.desde_url(arg)

@@ -29,6 +29,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 
+import amazon_mios
 import app_db
 import avisos
 import formato
@@ -120,6 +121,17 @@ CONFIG_DEFECTO = {
     "rodaje_pasadas": 12,
     "amazon_vendedores": ["amazon.es"],
     "amazon_afiliado": "",
+    # Paginas por palabra en el barrido general de Amazon. Eran 2, pero la
+    # segunda casi nunca trae nada que no traiga la primera (ordenado por
+    # novedad) y esas peticiones son las que paga la lista de abajo.
+    "amazon_paginas": 1,
+    # Mi lista de Amazon (amazon_mios.py): ASIN que el dueno quiere comprar en
+    # cuanto haya stock. Se gestiona con /amazon; no se toca a mano.
+    "amazon_mios": [],
+    "amazon_mios_cada_min": 6,
+    "amazon_mios_pasada": 3,
+    # Stock de Amazon TCG visto por el barrido: al dueno, como aviso urgente.
+    "amazon_urgente": True,
     "canal_publico": "",
     "fichas_por_pasada": 15,
     "stock_cada_min": 10,
@@ -285,7 +297,7 @@ def bloque(tipo: str, p, anterior, config: dict, publico: bool,
 
     titulo = avisos.esc(p.titulo)
     if enlazar_titulo:
-        titulo = '<a href="%s">%s</a>' % (avisos.esc(p.url), titulo)
+        titulo = '<a href="%s">%s</a>' % (avisos.esc(url_para(p, publico)), titulo)
     lineas = [cab, linea_tienda, titulo]
     if not publico and getattr(p, "sin_confirmar", False):
         lineas.append("<i>No he podido abrir la ficha para confirmarlo.</i>")
@@ -354,8 +366,18 @@ def siembra_amazon(fn, dirigidas, extra, config, estado):
           % (len(nuevas), n))
 
 
+def url_para(p, publico: bool) -> str:
+    """El enlace del aviso. Al dueno, el de Amazon va sin la etiqueta de
+    afiliado: comprar uno mismo con su propia etiqueta va contra las normas de
+    Amazon Afiliados, y una compra rapida desde el aviso es justo eso."""
+    if not publico and p.tienda == "amazon":
+        return amazon_mios.sin_etiqueta(p.url)
+    return p.url
+
+
 def formatea(tipo: str, p, anterior=None, config=None) -> tuple[str, tuple[str, str]]:
-    return bloque(tipo, p, anterior, config or {}, publico=False), ("Ver producto", p.url)
+    return (bloque(tipo, p, anterior, config or {}, publico=False),
+            ("Ver producto", url_para(p, publico=False)))
 
 
 def formatea_publico(tipo: str, p, anterior, config: dict) -> tuple[str, tuple[str, str]]:
@@ -818,6 +840,7 @@ def main() -> int:
     pendientes: list[tuple] = []
     avisos_sistema: list[str] = []
     resumen_pasada = []
+    amazon_hecho = False
 
     for tienda, activa in config["tiendas"].items():
         if not activa or tienda not in tiendas.ADAPTADORES:
@@ -831,6 +854,8 @@ def main() -> int:
             # Amazon admite filtrar por vendedor con la faceta de su buscador.
             extra = {}
             if tienda == "amazon":
+                amazon_hecho = True
+                extra["paginas"] = max(1, int(config.get("amazon_paginas", 1)))
                 if config.get("amazon_vendedores"):
                     extra["vendedores"] = config["amazon_vendedores"]
                 if config.get("amazon_afiliado"):
@@ -850,6 +875,11 @@ def main() -> int:
             # paginas mas y salta el muro; sus otros juegos van en amazon_busquedas.
             palabras = config["palabras"] if tienda == "amazon" else app_db.palabras_busqueda(config)
             productos = fn(palabras, **extra)
+            if tienda == "amazon":
+                # Si un producto de la lista del dueno sale con stock en el
+                # barrido, cuenta como lectura y no cuesta ninguna peticion mas.
+                amazon_mios.desde_barrido(productos, config, estado, time.time(),
+                                          avisar=not config.get("pausado"))
             # La app ve el catalogo entero (accesorios, gradeadas...); el
             # canal, solo lo que pasa el filtro. Sin claves de Supabase, nada.
             app_db.sincroniza(tienda, productos, config, relevante, destacado)
@@ -941,6 +971,17 @@ def main() -> int:
     if toca_repaso_stock(config, estado):
         pendientes.extend(repasa_stock(config, estado))
 
+    # Mi lista de Amazon. Si Amazon ha puesto un muro en el barrido, la lista
+    # tambien se para un rato; y nunca en la misma pasada que el barrido, para
+    # no juntar dos rafagas de peticiones a Amazon seguidas.
+    if amazon_hecho and any(d.get("muro") for d in tiendas.DIAG_AMAZON):
+        amazon_mios.pausa_por_muro(estado, time.time(), "muro en el barrido general")
+    if (config["tiendas"].get("amazon") and not amazon_hecho
+            and not config.get("pausado")):
+        hechos = amazon_mios.repasa(config, estado)
+        if hechos:
+            print("[amazon lista] " + " ".join(hechos))
+
     # Las fuentes de sitemap solo traen la URL: se abre la ficha de las altas
     # nuevas para poder mandar titulo y precio de verdad.
     fichas = 0
@@ -965,12 +1006,21 @@ def main() -> int:
     tope = config.get("max_avisos", 15)
     canal = config.get("canal_publico", "")
     lote = pendientes[:tope]
+    # El stock de Amazon le llega al dueno aparte y primero, con sonido y boton
+    # de cesta (amazon_mios.avisa). En el canal sale igual que siempre.
+    urgentes = [x for x in lote if amazon_mios.es_urgente(x[0], x[1], config)]
+    for tipo, p, ant in urgentes:
+        if amazon_mios.avisa_del_barrido(p, config, estado, time.time()):
+            time.sleep(1.1)
+    ya_urgente = {id(x[1]) for x in urgentes}
     # Varios avisos de golpe (un reabastecimiento de una tienda, por ejemplo)
     # van en un solo mensaje con los titulos enlazados, como PokeTracker: diez
     # fotos seguidas entierran el canal y la gente silencia. Uno o dos siguen
     # yendo con foto y boton, que es lo que mejor se lee en el movil.
     if len(lote) >= config.get("agrupar_desde", 3):
-        envia_agrupado(lote, config, estado, publico=False)
+        privados = [x for x in lote if id(x[1]) not in ya_urgente]
+        if privados:
+            envia_agrupado(privados, config, estado, publico=False)
         if canal:
             envia_agrupado(lote, config, estado, publico=True, destino=canal)
         for tipo, p, ant in lote:
@@ -978,8 +1028,9 @@ def main() -> int:
             apunta_para_reporte(p, tipo, config, estado)
         lote = []
     for tipo, p, ant in lote:
-        texto, boton = formatea(tipo, p, ant, config)
-        avisos.enviar(texto, imagen=p.imagen, boton=boton)
+        if id(p) not in ya_urgente:
+            texto, boton = formatea(tipo, p, ant, config)
+            avisos.enviar(texto, imagen=p.imagen, boton=boton)
         if canal:
             publico, boton_pub = formatea_publico(tipo, p, ant, config)
             res = avisos.enviar(publico, imagen=p.imagen, boton=boton_pub, destino=canal)

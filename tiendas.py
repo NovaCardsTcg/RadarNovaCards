@@ -340,6 +340,40 @@ def enlace_afiliado(url: str, etiqueta: str) -> str:
 INVITACION_AMAZON: set[str] = set()
 
 
+def _producto_de_tarjeta(c, afiliado: str = "") -> Producto | None:
+    """Un producto a partir de una tarjeta del buscador de Amazon (o None).
+
+    Lo usan la busqueda por palabras y la consulta por ASIN de la lista del
+    dueno (amazon_asin), para que las dos lean el stock exactamente igual.
+    """
+    asin = c.get("data-asin")
+    if not asin or len(asin) != 10:
+        return None
+    h2 = c.select_one("h2")
+    titulo = h2.get_text(" ", strip=True) if h2 else ""
+    if not titulo:
+        return None
+    precio = _precio_de_tarjeta(c)
+    texto = c.get_text(" ", strip=True).lower()
+    agotado = "no disponible" in texto
+    # Productos que Amazon solo vende "por invitacion" (ETB, cajas
+    # muy buscadas): se pide la invitacion y Amazon decide a quien
+    # se la da. No se pueden comprar directamente: se marcan.
+    invitacion = "invitaci" in texto or "invitation" in texto
+    if invitacion:
+        INVITACION_AMAZON.add(asin)
+    img = c.select_one("img.s-image")
+    return Producto(
+        tienda="amazon", pid=asin, titulo=titulo,
+        url=enlace_afiliado("https://www.amazon.es/dp/" + asin, afiliado),
+        precio=_con_iva_amazon(precio, titulo),
+        disponible=(precio is not None and not agotado),
+        imagen=img.get("src") if img else None,
+        precio_anterior=_con_iva_amazon(_precio_tachado(c, precio), titulo),
+        etiquetas="por invitacion" if invitacion else "",
+    )
+
+
 def amazon(palabras: list[str], paginas: int = 2,
            vendedores: list[str] | None = None,
            afiliado: str = "", dirigidas: list[str] = ()) -> list[Producto]:
@@ -400,36 +434,85 @@ def amazon(palabras: list[str], paginas: int = 2,
                                 "titulo": (sopa.title.get_text(strip=True)[:40]
                                            if sopa.title else "")})
             for c in tarjetas:
-                asin = c.get("data-asin")
-                if not asin or len(asin) != 10:
-                    continue
-                h2 = c.select_one("h2")
-                titulo = h2.get_text(" ", strip=True) if h2 else ""
-                if not titulo:
-                    continue
-                precio = _precio_de_tarjeta(c)
-                texto = c.get_text(" ", strip=True).lower()
-                agotado = "no disponible" in texto
-                # Productos que Amazon solo vende "por invitacion" (ETB, cajas
-                # muy buscadas): se pide la invitacion y Amazon decide a quien
-                # se la da. No se pueden comprar directamente: se marcan.
-                invitacion = "invitaci" in texto or "invitation" in texto
-                if invitacion:
-                    INVITACION_AMAZON.add(asin)
-                img = c.select_one("img.s-image")
-                out[asin] = Producto(
-                    tienda="amazon", pid=asin, titulo=titulo,
-                    url=enlace_afiliado("https://www.amazon.es/dp/" + asin, afiliado),
-                    precio=_con_iva_amazon(precio, titulo),
-                    disponible=(precio is not None and not agotado),
-                    imagen=img.get("src") if img else None,
-                    precio_anterior=_con_iva_amazon(_precio_tachado(c, precio), titulo),
-                    etiquetas="por invitacion" if invitacion else "",
-                )
+                p = _producto_de_tarjeta(c, afiliado)
+                if p:
+                    out[p.pid] = p
             time.sleep(random.uniform(1.0, 2.5))
     if not out:
         raise TiendaCaida("Amazon sin tarjetas para ninguna palabra (%s)" % pista)
     return list(out.values())
+
+
+# Que devolvio cada consulta por ASIN de la ultima pasada (lo publica el orquestador).
+DIAG_AMAZON_ASIN: list[dict] = []
+
+# Una pagina de resultados de verdad pesa mas de un mega aunque no traiga
+# ninguna tarjeta (cabecera, menus, filtros). Por debajo de esto, una pagina
+# vacia no es "Amazon no lo vende": puede ser un muro que no se ha reconocido,
+# y tomarla por "sin stock" haria saltar un falso aviso de reposicion despues.
+MIN_KB_PAGINA_REAL = 100
+
+
+def amazon_asin(asins: list[str], vendedores: list[str] | None = None) -> dict[str, dict]:
+    """Mira si hay stock de unos ASIN concretos, uno por busqueda.
+
+    No abre la ficha del producto: Amazon le pone un muro antiautomatizacion a
+    las fichas pedidas sin navegador, y saltarlo no se hace. Se busca el ASIN en
+    el mismo buscador que ya lee el radar, con la faceta de vendedor
+    (rh=p_6:...). Con ese filtro Amazon solo ensena lo que ese vendedor tiene a
+    la venta: si sale la tarjeta con precio, hay stock; si la pagina llega
+    entera y la tarjeta no esta, Amazon.es no lo vende ahora mismo.
+
+    Devuelve {asin: {"res": "stock"|"sin"|"dudoso"|"muro"|"error", "producto": Producto|None}}.
+    Ante el primer muro o error se para: insistir es lo que convierte un aviso
+    de Amazon en un bloqueo para todo el radar.
+    """
+    filtro = ""
+    if vendedores:
+        ids = [VENDEDORES_AMAZON.get(v, v) for v in vendedores]
+        filtro = "&rh=" + quote_plus("p_6:" + "|".join(ids))
+    DIAG_AMAZON_ASIN.clear()
+    out: dict[str, dict] = {}
+    if not asins:
+        return out
+    s = _sesion("https://www.amazon.es/")
+    for i, asin in enumerate(asins):
+        if i:
+            time.sleep(random.uniform(2.0, 4.0))
+        url = "https://www.amazon.es/s?k=%s%s" % (quote_plus(asin), filtro)
+        try:
+            r = _get(s, url)
+        except TiendaCaida as e:
+            detalle = str(e).rsplit("->", 1)[-1].strip()[:40]
+            out[asin] = {"res": "error", "producto": None}
+            DIAG_AMAZON_ASIN.append({"asin": asin, "res": "error", "detalle": detalle})
+            break
+        kb = len(r.text) // 1024
+        marca = _marcador(r.text)
+        if marca:
+            out[asin] = {"res": "muro", "producto": None}
+            DIAG_AMAZON_ASIN.append({"asin": asin, "res": "muro", "kb": kb, "detalle": marca})
+            break
+        sopa = BeautifulSoup(r.text, "lxml")
+        tarjetas = sopa.select('div[data-component-type="s-search-result"]')
+        suya = next((c for c in tarjetas if c.get("data-asin") == asin), None)
+        p = _producto_de_tarjeta(suya) if suya is not None else None
+        if p:
+            res = "stock" if p.disponible else "sin"
+        elif suya is None and not tarjetas and kb < MIN_KB_PAGINA_REAL:
+            res = "dudoso"
+        elif suya is not None:
+            res = "dudoso"      # tarjeta sin titulo: maquetacion rara, no se decide
+        else:
+            res = "sin"
+        out[asin] = {"res": res, "producto": p}
+        DIAG_AMAZON_ASIN.append({
+            "asin": asin, "res": res, "kb": kb, "tarjetas": len(tarjetas),
+            # Si sale otra tarjeta y nunca la suya, suele ser un ASIN de variante
+            # (talla, idioma) que Amazon agrupa bajo otro: se ve aqui.
+            "otras": [c.get("data-asin") for c in tarjetas[:3] if c.get("data-asin") != asin],
+        })
+    return out
 
 
 # Terminaciones de un precio de venta al publico en Espana (centimos). Un precio

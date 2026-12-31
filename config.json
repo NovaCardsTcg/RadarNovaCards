@@ -20,6 +20,9 @@
     "magic the gathering commander"
   ],
   "amazon_busquedas_pasada": 4,
+  "amazon_mios_cada_min": 6,
+  "amazon_mios_pasada": 3,
+  "amazon_paginas": 1,
   "amazon_precio_publico": true,
   "amazon_vendedores": [
     "amazon.es"
