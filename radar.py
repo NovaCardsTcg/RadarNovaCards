@@ -377,7 +377,7 @@ def url_para(p, publico: bool) -> str:
     return p.url
 
 
-def marca_agotados_amazon(vistos: set, completas: set, config: dict, estado: dict) -> int:
+def marca_agotados_amazon(vistos: set, completas: set, config: dict, estado: dict) -> list[str]:
     """Da por agotado lo de Amazon que ha dejado de salir en el buscador.
 
     Con el filtro "vendido por Amazon.es", Amazon no ensena lo agotado: el
@@ -405,7 +405,7 @@ def marca_agotados_amazon(vistos: set, completas: set, config: dict, estado: dic
                 elegibles.setdefault(clave.split(":", 1)[1], t)
     ausencias = estado.setdefault("amazon_ausencias", {})
     limite = max(4, int(config.get("amazon_ausencias_agotado", 12)))
-    agotados = 0
+    agotados: list[str] = []
     for clave, v in estado.get("productos", {}).items():
         if not clave.startswith("amazon:"):
             continue
@@ -417,11 +417,11 @@ def marca_agotados_amazon(vistos: set, completas: set, config: dict, estado: dic
         if ausencias[asin] >= limite:
             v[1] = False            # sin aviso: el aviso es cuando vuelva
             ausencias.pop(asin, None)
-            agotados += 1
+            agotados.append(asin)
     for asin in [a for a in elegibles if "amazon:" + a not in estado.get("productos", {})]:
         elegibles.pop(asin, None)
     estado["diag_amazon_ausencias"] = {"cuando": ahora(), "elegibles": len(elegibles),
-                                       "sin_verse": len(ausencias), "agotados_ahora": agotados}
+                                       "sin_verse": len(ausencias), "agotados_ahora": len(agotados)}
     return agotados
 
 
@@ -980,10 +980,13 @@ def main() -> int:
             sano = (not any(d.get("muro") for d in tiendas.DIAG_AMAZON)
                     and any(d.get("tarjetas") for d in tiendas.DIAG_AMAZON))
             if sano:
-                n = marca_agotados_amazon(vistos_con_stock, tiendas.COMPLETAS_AMAZON,
-                                          config, estado)
-                if n:
-                    print("[amazon] %d productos dados por agotados (ya no salen)" % n)
+                agotados = marca_agotados_amazon(vistos_con_stock, tiendas.COMPLETAS_AMAZON,
+                                                 config, estado)
+                if agotados:
+                    print("[amazon] %d productos dados por agotados (ya no salen)" % len(agotados))
+                    # Tambien en la web: si no, alli seguian "en stock" y las
+                    # alertas de reposicion de la app no saltaban nunca.
+                    app_db.marca_agotados("amazon", agotados)
             # Avalancha de reposiciones: casi seguro un artefacto (una busqueda
             # que se vuelve a anadir, Amazon que cambia la maquetacion), no doce
             # productos repuestos a la vez. Se anota sin avisar y se dice.
@@ -1144,6 +1147,8 @@ def main() -> int:
     # Es lo unico que permite ver desde fuera que le devuelve Amazon a la IP de
     # GitHub, porque los logs de Actions no se pueden leer sin autenticacion y
     # la rama estado si es publica.
+    if app_db.ULTIMO_PUSH_DUENO:
+        estado["push_dueno"] = dict(app_db.ULTIMO_PUSH_DUENO)
     if tiendas.DIAG_AMAZON:
         estado["diag_amazon"] = {"cuando": ahora(), "paginas": list(tiendas.DIAG_AMAZON),
                                  "por_invitacion": sorted(tiendas.INVITACION_AMAZON)}

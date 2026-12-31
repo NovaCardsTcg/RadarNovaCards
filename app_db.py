@@ -286,22 +286,123 @@ def _texto(n: dict) -> tuple[str, str]:
     return titulo, tg
 
 
-def _push(sub: dict, datos: dict) -> bool:
-    """True si hay que borrar la suscripcion (el movil ya no existe)."""
+def _push(sub: dict, datos: dict, urgente: bool = False, resultado: dict | None = None) -> bool:
+    """True si hay que borrar la suscripcion (el movil ya no existe).
+
+    `urgente` manda la cabecera Urgency: high, que es la que hace que Android
+    entregue la notificacion al momento aunque el movil este en reposo (Doze);
+    sin ella puede esperar a que el movil se despierte. En `resultado`, si se
+    pasa, queda "ok" o el error.
+    """
     try:
         from pywebpush import WebPushException, webpush
     except ImportError:
+        if resultado is not None:
+            resultado["error"] = "falta pywebpush"
         return False
     try:
         webpush(subscription_info={"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
                 data=json.dumps(datos), vapid_private_key=VAPID_PRIVADA, vapid_claims={"sub": VAPID_CONTACTO},
-                ttl=6 * 3600, timeout=10)
+                ttl=(3600 if urgente else 6 * 3600), timeout=10,
+                headers={"Urgency": "high"} if urgente else None)
+        if resultado is not None:
+            resultado["ok"] = True
     except WebPushException as e:
         codigo = getattr(e.response, "status_code", 0)
+        if resultado is not None:
+            resultado["error"] = "HTTP %s" % codigo
         return codigo in (404, 410)
-    except Exception:
-        pass
+    except Exception as e:
+        if resultado is not None:
+            resultado["error"] = type(e).__name__
     return False
+
+
+def _rest(metodo: str, ruta: str, cuerpo=None, prefer: str = "return=minimal", timeout: int = 30):
+    """Peticion directa a una tabla (PostgREST) con la clave de servicio."""
+    r = requests.request(
+        metodo, "%s/rest/v1/%s" % (URL, ruta), json=cuerpo, timeout=timeout,
+        headers={"apikey": CLAVE, "Authorization": "Bearer " + CLAVE,
+                 "Content-Type": "application/json", "Prefer": prefer})
+    r.raise_for_status()
+    return r.json() if r.content else None
+
+
+# Lo que paso con el ultimo envio al dueno (lo publica el radar en estado.json).
+ULTIMO_PUSH_DUENO: dict = {}
+
+
+def push_dueno(titulo: str, cuerpo: str, url: str = "/", imagen: str | None = None,
+               acciones: list | None = None, tag: str | None = None, urgente: bool = True) -> int:
+    """Notificacion en la app CromelTCG a los moviles del dueno (perfiles con
+    es_admin), para lo que el radar le manda en privado: el stock de Amazon.
+
+    Los moviles son los que han activado las notificaciones en la app (Perfil o
+    Alertas > Activar notificaciones). Devuelve a cuantos ha llegado.
+    """
+    ULTIMO_PUSH_DUENO.clear()
+    ULTIMO_PUSH_DUENO.update({"cuando": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+                              "titulo": titulo[:60], "moviles": 0, "entregadas": 0, "error": ""})
+    if not activo() or not VAPID_PRIVADA:
+        ULTIMO_PUSH_DUENO["error"] = "sin Supabase o sin clave VAPID"
+        return 0
+    try:
+        subs = _rest("GET", "push_suscripciones?select=endpoint,p256dh,auth,perfiles!inner(es_admin)"
+                            "&perfiles.es_admin=is.true", prefer="") or []
+    except Exception as e:
+        ULTIMO_PUSH_DUENO["error"] = "no se pudieron leer los moviles (%s)" % str(e)[:80]
+        return 0
+    ULTIMO_PUSH_DUENO["moviles"] = len(subs)
+    datos = {"title": titulo[:80], "body": cuerpo[:180], "url": url or "/", "icon": "/icono.svg",
+             "image": imagen, "tag": tag, "urgente": urgente, "acciones": acciones or []}
+    entregadas = 0
+    for sub in subs:
+        res: dict = {}
+        if _push(sub, datos, urgente=urgente, resultado=res):
+            try:
+                _rpc("borra_push", {"p_endpoint": sub["endpoint"]})
+            except Exception:
+                pass
+        if res.get("ok"):
+            entregadas += 1
+        elif res.get("error"):
+            ULTIMO_PUSH_DUENO["error"] = res["error"]
+    ULTIMO_PUSH_DUENO["entregadas"] = entregadas
+    return entregadas
+
+
+def marca_agotados(tienda: str, pids: list[str]) -> int:
+    """Pone en la web como agotados productos que el radar da por agotados sin
+    haberlos visto agotados (Amazon: dejan de salir en el buscador).
+
+    Sin esto, en la web seguian "en stock" y las alertas de reposicion de la
+    app nunca saltaban: radar_sincroniza avisa cuando en_stock pasa de false a
+    true, y de Amazon nunca llegaba el false. Devuelve cuantos ha cambiado.
+    """
+    if not activo() or not pids:
+        return 0
+    cambiados = 0
+    ahora_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for i in range(0, len(pids), 80):
+        trozo = [p for p in pids[i:i + 80] if re.fullmatch(r"[A-Za-z0-9_-]+", p)]
+        if not trozo:
+            continue
+        try:
+            filas = _rest("PATCH", "productos?tienda_id=eq.%s&pid=in.(%s)&en_stock=is.true&select=id,precio_cents"
+                          % (tienda, ",".join(trozo)), {"en_stock": False},
+                          prefer="return=representation") or []
+            if not filas:
+                continue
+            _rest("POST", "historial_producto",
+                  [{"producto_id": f["id"], "precio_cents": f["precio_cents"], "en_stock": False} for f in filas])
+            _rest("PATCH", "chollos?producto_id=in.(%s)&estado=eq.activo" % ",".join(f["id"] for f in filas),
+                  {"estado": "agotado", "agotado_en": ahora_iso})
+            cambiados += len(filas)
+        except Exception as e:
+            print("[app] no se pudieron marcar agotados (%s)" % str(e)[:160])
+    if cambiados:
+        print("[app] %d productos de %s marcados como agotados en la web" % (cambiados, tienda))
+    return cambiados
 
 
 # ---------------------------------------------------------------- 3. moderar
@@ -480,8 +581,9 @@ def envia_pendientes() -> int:
         if VAPID_PRIVADA:
             datos = {"title": titulo[:80], "body": n["tienda"] and ("%s · %s" % (n["tienda"], _eur(n["precio_cents"]) or "ver precio")) or "",
                      "url": enlace or "/", "icon": "/icono.svg", "image": n.get("imagen_url")}
+            urgente = n.get("aviso") in ("reposicion", "nuevo")
             for sub in n.get("push") or []:
-                if _push(sub, datos):
+                if _push(sub, datos, urgente=urgente):
                     try:
                         _rpc("borra_push", {"p_endpoint": sub["endpoint"]})
                     except Exception:

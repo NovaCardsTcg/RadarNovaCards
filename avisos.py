@@ -213,6 +213,23 @@ AYUDA = """<b>Radar Pokemon</b>
 /ig - estado del Instagram (/ig ayuda para todo lo demas)"""
 
 
+def _prueba_movil() -> str:
+    """Manda una notificacion de prueba a la app CromelTCG del dueno y dice como ha ido."""
+    import app_db               # aqui y no arriba: app_db importa avisos
+    if not app_db.activo():
+        return "App: sin Supabase conectado, no puedo mandar notificaciones al movil."
+    n = app_db.push_dueno("Prueba de CromelTCG",
+                          "Si ves esto, el stock de Amazon te llegará aquí al momento.",
+                          url="/perfil", tag="prueba", urgente=True)
+    if n:
+        return "App: notificación de prueba enviada a <b>%d</b> móvil%s." % (n, "es" if n > 1 else "")
+    info = app_db.ULTIMO_PUSH_DUENO
+    if not info.get("moviles"):
+        return ("App: no tienes ningún móvil con notificaciones activadas. Abre CromelTCG, "
+                "entra con tu cuenta y toca Perfil › Activar notificaciones.")
+    return "App: ha fallado el envío (%s)." % esc(info.get("error") or "sin detalle")
+
+
 def leer_comandos(estado: dict, config: dict) -> list[str]:
     """Aplica los comandos pendientes sobre config. Devuelve las respuestas.
 
@@ -312,16 +329,17 @@ def _ejecuta(texto: str, config: dict, estado: dict) -> str:
     if cmd == "prueba":
         enviar("Prueba del radar. Si ves esto, los avisos llegan bien.",
                boton=("Abrir Amazon", "https://www.amazon.es/s?k=pokemon"))
+        movil = _prueba_movil()
         canal = config.get("canal_publico") or ""
         if not canal:
-            return "Prueba enviada. No hay canal publico configurado (/canal)."
+            return "Prueba enviada.\n%s\nNo hay canal publico configurado (/canal)." % movil
         # Se publica de verdad en el canal: es la unica forma de saber si el
         # bot tiene permiso, porque Telegram solo da el error al intentarlo.
         antes = ULTIMO["ok"]
         enviar("Prueba del radar. Si ves esto, el canal esta bien configurado.",
                destino=canal, silencioso=True)
         if ULTIMO["ok"] > antes:
-            return "Prueba enviada aqui y publicada en <b>%s</b>." % esc(canal)
+            return "Prueba enviada aqui y publicada en <b>%s</b>.\n%s" % (esc(canal), movil)
         return ("Aqui ha llegado, pero en <b>%s</b> ha fallado:\n<code>%s</code>\n\n"
                 "Suele ser que el bot no es administrador del canal, o que no "
                 "tiene marcado 'Publicar mensajes'."

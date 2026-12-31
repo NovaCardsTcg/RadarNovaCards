@@ -235,8 +235,35 @@ def avisa(asin: str, titulo: str, precio, imagen, config: dict, estado: dict,
     if invitacion:
         teclado = [[{"text": "Pedir la invitación", "url": url_ficha(asin)}]]
     avisos.enviar("\n".join(lineas), imagen=imagen, teclado=teclado, silencioso=False)
+    push_al_movil(asin, titulo, precio, imagen, primera=primera, invitacion=invitacion)
     enviados[asin] = ahora
     return True
+
+
+def push_al_movil(asin: str, titulo: str, precio, imagen, primera: bool = False,
+                  invitacion: bool = False) -> int:
+    """El mismo aviso como notificacion de la app CromelTCG en los moviles del
+    dueno (el Telegram se le pasa). Tocarla abre la ficha de Amazon; los botones,
+    la cesta o la ficha. Sin Supabase conectado no hace nada."""
+    try:
+        import app_db
+    except Exception:  # noqa: BLE001
+        return 0
+    if not app_db.activo():
+        return 0
+    if invitacion:
+        acciones = [{"action": "ver", "title": "Pedir la invitación", "url": url_ficha(asin)}]
+    else:
+        acciones = [{"action": "cesta", "title": "🛒 Añadir a la cesta", "url": url_cesta(asin)},
+                    {"action": "ver", "title": "Ver en Amazon", "url": url_ficha(asin)}]
+    cab = "✅ Ya hay stock en Amazon" if primera else "🚨 ¡Hay stock en Amazon!"
+    cuerpo = "%s · %s" % (titulo[:140], _eur(precio) if precio else "precio en la ficha")
+    try:
+        return app_db.push_dueno(cab, cuerpo, url=url_ficha(asin), imagen=imagen,
+                                 acciones=acciones, tag="amazon-" + asin, urgente=True)
+    except Exception as e:  # noqa: BLE001 - la notificacion no puede tumbar la pasada
+        print("[amazon] notificacion al movil fallida: %s" % e)
+        return 0
 
 
 def es_urgente(tipo: str, p, config: dict) -> bool:

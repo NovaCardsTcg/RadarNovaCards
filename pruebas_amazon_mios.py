@@ -274,6 +274,84 @@ radar.marca_agotados_amazon({"B0ENTERA01"}, set(), cfg3, est3)
 ok(est3["productos"]["amazon:B0ENTERA01"][1] is True and "B0ENTERA01" not in est3["amazon_ausencias"],
    "si vuelve a salir antes, se pone a cero")
 
+print("notificaciones en la app")
+import app_db  # noqa: E402
+
+PUSHES = []
+_activo, _push_dueno, _rest_real, _push_real = app_db.activo, app_db.push_dueno, app_db._rest, app_db._push
+app_db.activo = lambda: True
+app_db.push_dueno = lambda *a, **k: PUSHES.append((a, k)) or 1
+ENVIADOS.clear()
+est4 = {}
+ok(M.avisa("B0PUSH0001", "Caja ETB Fuegos Fantasmales", 54.99, "https://m.media-amazon.com/x.jpg",
+           config, est4, 50_000.0), "aviso urgente con Supabase conectado")
+(a, k) = PUSHES[0]
+ok(len(ENVIADOS) == 1 and len(PUSHES) == 1, "va por Telegram y como notificacion de la app")
+ok(a[0] == "🚨 ¡Hay stock en Amazon!" and "54,99" in a[1] and k["urgente"] is True, "titulo, precio y urgente")
+ok(k["url"] == M.url_ficha("B0PUSH0001") and [x["url"] for x in k["acciones"]]
+   == [M.url_cesta("B0PUSH0001"), M.url_ficha("B0PUSH0001")], "tocar abre la ficha; botones cesta y ficha")
+ok(all("tag=" not in x["url"] for x in k["acciones"]), "sin etiqueta de afiliado")
+PUSHES.clear()
+M.avisa("B0PUSH0002", "Colección premium", 39.99, None, config, est4, 50_000.0, invitacion=True)
+ok([x["title"] for x in PUSHES[0][1]["acciones"]] == ["Pedir la invitación"], "por invitacion: un solo boton")
+app_db.push_dueno = _push_dueno
+
+LLAMADAS = []
+
+
+def rest_falso(metodo, ruta, cuerpo=None, prefer="return=minimal", timeout=30):
+    LLAMADAS.append((metodo, ruta, cuerpo))
+    if metodo == "GET" and ruta.startswith("push_suscripciones"):
+        return [{"endpoint": "https://fcm/1", "p256dh": "k", "auth": "a"},
+                {"endpoint": "https://fcm/2", "p256dh": "k", "auth": "a"}]
+    if metodo == "PATCH" and ruta.startswith("productos"):
+        return [{"id": "u1", "precio_cents": 5499}]
+    return None
+
+
+app_db._rest = rest_falso
+app_db.VAPID_PRIVADA = "clave-de-prueba"
+ENTREGAS = []
+
+
+def push_falso(sub, datos, urgente=False, resultado=None):
+    ENTREGAS.append((sub["endpoint"], datos, urgente))
+    if resultado is not None:
+        if sub["endpoint"].endswith("1"):
+            resultado["ok"] = True
+        else:
+            resultado["error"] = "HTTP 410"
+    return sub["endpoint"].endswith("2")      # el 2 ya no existe: se borra
+
+
+app_db._push = push_falso
+_rpc_real = app_db._rpc
+BORRADOS = []
+app_db._rpc = lambda f, d, timeout=60: BORRADOS.append((f, d))
+n = app_db.push_dueno("T", "C", url="https://www.amazon.es/dp/X", acciones=[{"action": "ver", "title": "Ver", "url": "u"}],
+                      tag="amazon-X", urgente=True)
+ok(n == 1 and app_db.ULTIMO_PUSH_DUENO["moviles"] == 2, "a todos los moviles del dueno; cuenta las entregadas")
+ok("es_admin=is.true" in LLAMADAS[0][1], "solo moviles de administradores")
+ok(ENTREGAS[0][2] is True and ENTREGAS[0][1]["urgente"] and ENTREGAS[0][1]["tag"] == "amazon-X",
+   "prioridad alta y etiqueta")
+ok(BORRADOS == [("borra_push", {"p_endpoint": "https://fcm/2"})], "el movil que ya no existe se borra")
+
+LLAMADAS.clear()
+ok(app_db.marca_agotados("amazon", ["B0AAAAAAA1", "B0AAAAAAA2", "mal;dato"]) == 1, "marca agotados en la web")
+ok(LLAMADAS[0][0] == "PATCH" and "pid=in.(B0AAAAAAA1,B0AAAAAAA2)" in LLAMADAS[0][1]
+   and "en_stock=is.true" in LLAMADAS[0][1] and LLAMADAS[0][2] == {"en_stock": False}, "producto a en_stock false")
+ok(LLAMADAS[1][0] == "POST" and LLAMADAS[1][2][0]["en_stock"] is False, "queda en el historial")
+ok(LLAMADAS[2][0] == "PATCH" and "chollos?producto_id=in.(u1)&estado=eq.activo" in LLAMADAS[2][1]
+   and LLAMADAS[2][2]["estado"] == "agotado", "el chollo pasa a agotado")
+
+ENVIADOS.clear()
+r = avisos._ejecuta("/prueba", cfg2, est2)
+ok("enviada a <b>1</b> móvil" in r, "/prueba manda tambien al movil y lo dice")
+app_db._rest = lambda *a, **k: []
+r = avisos._ejecuta("/prueba", cfg2, est2)
+ok("Perfil › Activar notificaciones" in r, "/prueba sin moviles explica como activarlas")
+app_db.activo, app_db._rest, app_db._push, app_db._rpc = _activo, _rest_real, _push_real, _rpc_real
+
 print()
 if fallos:
     print("%d MAL" % fallos)
